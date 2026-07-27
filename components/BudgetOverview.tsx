@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback, Fragment } from 'react'
+import Link from 'next/link'
 
 interface BudgetCategory {
   id: string
@@ -51,8 +52,18 @@ export default function BudgetOverview({ role }: BudgetOverviewProps) {
 
   return (
     <div className="space-y-4">
-      {/* Year selector */}
-      <div className="flex items-center justify-end gap-2">
+      {/* Year selector + treasurer-only category management link */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        {role === 'treasurer' ? (
+          <Link
+            href="/verwaltung/kategorien"
+            className="text-sm text-amber-400 hover:text-amber-300 transition-colors"
+          >
+            Kategorien verwalten →
+          </Link>
+        ) : (
+          <span />
+        )}
         <label className="flex items-center gap-2 text-sm text-gray-400">
           Jahr
           <input

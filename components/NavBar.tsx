@@ -55,6 +55,12 @@ export default function NavBar({ role }: NavBarProps) {
             >
               Liste
             </Link>
+            <Link
+              href="/budget"
+              className="px-3 py-1.5 rounded-lg text-gray-300 hover:text-white hover:bg-gray-800 transition-colors"
+            >
+              Budget
+            </Link>
             {role === 'treasurer' && (
               <Link
                 href="/verwaltung"

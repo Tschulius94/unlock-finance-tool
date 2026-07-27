@@ -10,9 +10,13 @@ interface BudgetCategory {
   spent: number
 }
 
+interface BudgetOberCategory extends BudgetCategory {
+  children: BudgetCategory[]
+}
+
 export async function GET(request: NextRequest) {
   const session = await getSession()
-  if (!session.isLoggedIn || session.role !== 'treasurer') {
+  if (!session.isLoggedIn) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -62,25 +66,26 @@ export async function GET(request: NextRequest) {
   const spentByUnterName = new Map(spentByCategory.map((g) => [g.category, Number(g._sum.amountEur || 0)]))
   const spentByOberName = new Map(spentByCategoryParent.map((g) => [g.categoryParent, Number(g._sum.amountEur || 0)]))
 
-  const result: BudgetCategory[] = []
-  for (const ober of obers) {
-    result.push({
+  // An Oberkategorie never has its own CategoryBudget row – its planned
+  // amount is purely the sum of its Unterkategorien's planned amounts, so
+  // there's nothing to keep in sync when a child budget changes.
+  const result: BudgetOberCategory[] = obers.map((ober) => {
+    const children = ober.children.map((unter) => ({
+      id: unter.id,
+      name: unter.name,
+      parentId: ober.id,
+      plannedAmountEur: plannedByCategoryId.get(unter.id) ?? null,
+      spent: spentByUnterName.get(unter.name) || 0,
+    }))
+    return {
       id: ober.id,
       name: ober.name,
       parentId: null,
-      plannedAmountEur: plannedByCategoryId.get(ober.id) ?? null,
+      plannedAmountEur: children.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0),
       spent: spentByOberName.get(ober.name) || 0,
-    })
-    for (const unter of ober.children) {
-      result.push({
-        id: unter.id,
-        name: unter.name,
-        parentId: ober.id,
-        plannedAmountEur: plannedByCategoryId.get(unter.id) ?? null,
-        spent: spentByUnterName.get(unter.name) || 0,
-      })
+      children,
     }
-  }
+  })
 
   return NextResponse.json(result)
 }

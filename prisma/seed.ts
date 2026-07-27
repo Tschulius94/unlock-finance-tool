@@ -20,30 +20,45 @@ const expenseTree: Record<string, string[]> = {
   'Logistik': ['Sprinter', 'Sprit Transportautos', 'Leihzelt'],
 }
 
+// Upserts by the (name, type) unique key – existing categories (whether from
+// this list or added manually via the Kategorien page) are never touched or
+// recreated, so their ids stay stable and CategoryBudget rows linked to them
+// (onDelete: Cascade) survive repeated seed runs.
+async function upsertCategory(name: string, type: string, parentId?: string) {
+  const existing = await prisma.category.findUnique({ where: { name_type: { name, type } } })
+  const category = await prisma.category.upsert({
+    where: { name_type: { name, type } },
+    update: {},
+    create: { name, type, parentId: parentId || null },
+  })
+  return { category, created: !existing }
+}
+
 async function seedTree(tree: Record<string, string[]>, type: string) {
-  let count = 0
+  let createdCount = 0
   for (const [oberName, unterNames] of Object.entries(tree)) {
-    const ober = await prisma.category.create({ data: { name: oberName, type } })
-    count++
+    const { category: ober, created: oberCreated } = await upsertCategory(oberName, type)
+    if (oberCreated) createdCount++
     for (const unterName of unterNames) {
-      await prisma.category.create({ data: { name: unterName, type, parentId: ober.id } })
-      count++
+      const { created: unterCreated } = await upsertCategory(unterName, type, ober.id)
+      if (unterCreated) createdCount++
     }
   }
-  return count
+  return createdCount
+}
+
+function totalTreeSize(tree: Record<string, string[]>) {
+  return Object.values(tree).reduce((sum, unterNames) => sum + 1 + unterNames.length, 0)
 }
 
 async function main() {
-  console.log('🌱 Seeding database...')
+  console.log('🌱 Seeding database (upsert – existing categories are kept as-is)...')
 
-  // Categories are fully replaced on every seed run – see README "Datenbank zurücksetzen"
-  await prisma.category.deleteMany({})
+  const incomeCreated = await seedTree(incomeTree, 'income')
+  console.log(`✅ ${incomeCreated} neue Einnahmen-Kategorien angelegt (${totalTreeSize(incomeTree)} Standard-Kategorien insgesamt, Rest bereits vorhanden)`)
 
-  const incomeCount = await seedTree(incomeTree, 'income')
-  console.log(`✅ ${incomeCount} Einnahmen-Kategorien angelegt (${Object.keys(incomeTree).length} Ober-Kategorien)`)
-
-  const expenseCount = await seedTree(expenseTree, 'expense')
-  console.log(`✅ ${expenseCount} Ausgaben-Kategorien angelegt (${Object.keys(expenseTree).length} Ober-Kategorien)`)
+  const expenseCreated = await seedTree(expenseTree, 'expense')
+  console.log(`✅ ${expenseCreated} neue Ausgaben-Kategorien angelegt (${totalTreeSize(expenseTree)} Standard-Kategorien insgesamt, Rest bereits vorhanden)`)
 }
 
 main()

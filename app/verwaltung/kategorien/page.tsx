@@ -43,7 +43,15 @@ const INTERVAL_LABEL: Record<RecurringExpense['interval'], string> = {
   yearly: 'jährlich',
 }
 
-function formatEur(amount: string) {
+interface BudgetCategory {
+  id: string
+  name: string
+  parentId: string | null
+  plannedAmountEur: number | null
+  spent: number
+}
+
+function formatEur(amount: string | number) {
   return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(amount))
 }
 
@@ -55,6 +63,11 @@ export default function KategorienPage() {
   const [proposals, setProposals] = useState<Proposal[]>([])
   const [recurringExpenses, setRecurringExpenses] = useState<RecurringExpense[]>([])
   const [loading, setLoading] = useState(true)
+
+  // Budget overview
+  const [budgetYear, setBudgetYear] = useState(new Date().getFullYear())
+  const [budgetCategories, setBudgetCategories] = useState<BudgetCategory[]>([])
+  const [budgetLoading, setBudgetLoading] = useState(true)
 
   // Add Oberkategorie form
   const [newOberName, setNewOberName] = useState('')
@@ -84,6 +97,24 @@ export default function KategorienPage() {
   }, [basePath])
 
   useEffect(() => { fetchAll() }, [fetchAll])
+
+  const fetchBudgets = useCallback(async (year: number) => {
+    setBudgetLoading(true)
+    const res = await fetch(`${basePath}/api/category-budgets?year=${year}`)
+    if (res.ok) setBudgetCategories(await res.json())
+    setBudgetLoading(false)
+  }, [basePath])
+
+  useEffect(() => { fetchBudgets(budgetYear) }, [fetchBudgets, budgetYear])
+
+  async function saveBudget(categoryId: string, plannedAmountEur: number) {
+    await fetch(`${basePath}/api/category-budgets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ categoryId, year: budgetYear, plannedAmountEur }),
+    })
+    fetchBudgets(budgetYear)
+  }
 
   const treeForType = (type: CategoryType) => (type === 'expense' ? expenseTree : incomeTree)
 
@@ -348,6 +379,23 @@ export default function KategorienPage() {
           {unterError && <p className="text-red-400 text-sm mt-2">{unterError}</p>}
         </section>
 
+        {/* Budget */}
+        <section>
+          <div className="flex items-center justify-between gap-4 mb-3 flex-wrap">
+            <h2 className="text-lg font-semibold text-white">Budget</h2>
+            <label className="flex items-center gap-2 text-sm text-gray-400">
+              Jahr
+              <input
+                type="number"
+                value={budgetYear}
+                onChange={(e) => setBudgetYear(parseInt(e.target.value) || new Date().getFullYear())}
+                className={inputClass + ' w-28'}
+              />
+            </label>
+          </div>
+          <BudgetTree categories={budgetCategories} loading={budgetLoading} onSave={saveBudget} />
+        </section>
+
         {/* Expense Categories */}
         <section>
           <h2 className="text-lg font-semibold text-white mb-3">Ausgaben-Kategorien</h2>
@@ -481,6 +529,84 @@ function CategoryRow({
             Aktivieren
           </button>
         )}
+      </div>
+    </div>
+  )
+}
+
+function BudgetTree({
+  categories,
+  loading,
+  onSave,
+}: {
+  categories: BudgetCategory[]
+  loading: boolean
+  onSave: (categoryId: string, plannedAmountEur: number) => void
+}) {
+  if (loading) return <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6 text-center text-gray-500 animate-pulse">Lade …</div>
+  if (!categories.length) return <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6 text-center text-gray-500">Keine Kategorien.</div>
+
+  const obers = categories.filter((c) => !c.parentId)
+  const childrenOf = (oberId: string) => categories.filter((c) => c.parentId === oberId)
+
+  return (
+    <div className="space-y-3">
+      {obers.map((ober) => (
+        <div key={ober.id} className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+          <BudgetRow category={ober} bold onSave={onSave} />
+          {childrenOf(ober.id).map((unter) => (
+            <div key={unter.id} className="border-t border-gray-800/50 pl-6">
+              <BudgetRow category={unter} onSave={onSave} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function BudgetRow({
+  category,
+  bold,
+  onSave,
+}: {
+  category: BudgetCategory
+  bold?: boolean
+  onSave: (categoryId: string, plannedAmountEur: number) => void
+}) {
+  const [planned, setPlanned] = useState(category.plannedAmountEur === null ? '' : String(category.plannedAmountEur))
+
+  useEffect(() => {
+    setPlanned(category.plannedAmountEur === null ? '' : String(category.plannedAmountEur))
+  }, [category.plannedAmountEur])
+
+  const overBudget = category.plannedAmountEur !== null && category.spent > category.plannedAmountEur
+
+  function handleBlur() {
+    const value = parseFloat(planned)
+    if (!Number.isNaN(value) && value >= 0) onSave(category.id, value)
+  }
+
+  return (
+    <div className={`flex items-center justify-between gap-3 px-4 py-3 flex-wrap ${overBudget ? 'bg-red-900/10' : ''}`}>
+      <span className={`text-sm ${bold ? 'font-semibold text-white' : 'text-gray-300'}`}>{category.name}</span>
+      <div className="flex items-center gap-4 flex-wrap">
+        <label className="flex items-center gap-2 text-xs text-gray-400">
+          Geplantes Budget (€)
+          <input
+            type="number"
+            step="0.01"
+            min="0"
+            value={planned}
+            onChange={(e) => setPlanned(e.target.value)}
+            onBlur={handleBlur}
+            placeholder="–"
+            className={`w-28 bg-gray-800 border rounded-lg px-2 py-1 text-white text-sm focus:outline-none focus:border-amber-500 ${overBudget ? 'border-red-600' : 'border-gray-700'}`}
+          />
+        </label>
+        <span className={`text-xs ${overBudget ? 'text-red-400 font-medium' : 'text-gray-500'}`}>
+          Ausgegeben: {formatEur(category.spent)}
+        </span>
       </div>
     </div>
   )

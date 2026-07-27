@@ -1,0 +1,114 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/db'
+import { getSession } from '@/lib/session'
+
+interface BudgetCategory {
+  id: string
+  name: string
+  parentId: string | null
+  plannedAmountEur: number | null
+  spent: number
+}
+
+export async function GET(request: NextRequest) {
+  const session = await getSession()
+  if (!session.isLoggedIn || session.role !== 'treasurer') {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const { searchParams } = new URL(request.url)
+  const yearParam = searchParams.get('year')
+  const year = yearParam ? parseInt(yearParam) : NaN
+  if (!yearParam || Number.isNaN(year)) {
+    return NextResponse.json({ error: 'Jahr (year) ist erforderlich' }, { status: 400 })
+  }
+
+  const obers = await prisma.category.findMany({
+    where: { type: 'expense', isActive: true, parentId: null },
+    include: {
+      children: { where: { isActive: true }, orderBy: { name: 'asc' } },
+    },
+    orderBy: { name: 'asc' },
+  })
+
+  const allCategoryIds = obers.flatMap((o) => [o.id, ...o.children.map((c) => c.id)])
+
+  const budgets = await prisma.categoryBudget.findMany({
+    where: { year, categoryId: { in: allCategoryIds } },
+  })
+  const plannedByCategoryId = new Map(budgets.map((b) => [b.categoryId, Number(b.plannedAmountEur)]))
+
+  // "Jahr" here is always the real calendar year of the actual cash-flow
+  // date (purchaseDate) – not Expense.festivalYear, which is a free-form
+  // label that can disagree with it (e.g. a December purchase already
+  // tagged with next year's festivalYear). EÜR/tax reporting runs strictly
+  // off the calendar date, so budget tracking has to match that basis.
+  const rangeStart = new Date(`${year}-01-01`)
+  const rangeEnd = new Date(`${year + 1}-01-01`)
+
+  const [spentByCategory, spentByCategoryParent] = await Promise.all([
+    prisma.expense.groupBy({
+      by: ['category'],
+      where: { purchaseDate: { gte: rangeStart, lt: rangeEnd } },
+      _sum: { amountEur: true },
+    }),
+    prisma.expense.groupBy({
+      by: ['categoryParent'],
+      where: { purchaseDate: { gte: rangeStart, lt: rangeEnd } },
+      _sum: { amountEur: true },
+    }),
+  ])
+
+  const spentByUnterName = new Map(spentByCategory.map((g) => [g.category, Number(g._sum.amountEur || 0)]))
+  const spentByOberName = new Map(spentByCategoryParent.map((g) => [g.categoryParent, Number(g._sum.amountEur || 0)]))
+
+  const result: BudgetCategory[] = []
+  for (const ober of obers) {
+    result.push({
+      id: ober.id,
+      name: ober.name,
+      parentId: null,
+      plannedAmountEur: plannedByCategoryId.get(ober.id) ?? null,
+      spent: spentByOberName.get(ober.name) || 0,
+    })
+    for (const unter of ober.children) {
+      result.push({
+        id: unter.id,
+        name: unter.name,
+        parentId: ober.id,
+        plannedAmountEur: plannedByCategoryId.get(unter.id) ?? null,
+        spent: spentByUnterName.get(unter.name) || 0,
+      })
+    }
+  }
+
+  return NextResponse.json(result)
+}
+
+export async function POST(request: NextRequest) {
+  const session = await getSession()
+  if (!session.isLoggedIn || session.role !== 'treasurer') {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const { categoryId, year, plannedAmountEur } = await request.json()
+
+  if (!categoryId || typeof year !== 'number' || Number.isNaN(year)) {
+    return NextResponse.json({ error: 'categoryId und year sind erforderlich' }, { status: 400 })
+  }
+  const amount = Number(plannedAmountEur)
+  if (Number.isNaN(amount) || amount < 0) {
+    return NextResponse.json({ error: 'plannedAmountEur muss eine positive Zahl sein' }, { status: 400 })
+  }
+
+  try {
+    const budget = await prisma.categoryBudget.upsert({
+      where: { categoryId_year: { categoryId, year } },
+      update: { plannedAmountEur: amount },
+      create: { categoryId, year, plannedAmountEur: amount },
+    })
+    return NextResponse.json(budget)
+  } catch {
+    return NextResponse.json({ error: 'Kategorie nicht gefunden' }, { status: 400 })
+  }
+}

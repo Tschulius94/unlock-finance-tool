@@ -79,8 +79,25 @@ model Category {
   parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
   children Category[] @relation("CategoryHierarchy")
   isActive Boolean    @default(true)
+  budgets  CategoryBudget[]
 
   @@unique([name, type])
+}
+
+// A planned budget for one category in one calendar year. Kept separate from
+// Category (rather than a field on it) so budgets have their own per-year
+// history while the category itself is never deleted or reset. The year here
+// is always the real calendar year of Expense.purchaseDate – never
+// Expense.festivalYear, which is a free-form label that can disagree with
+// the actual cash-flow date and would break EÜR/tax reporting.
+model CategoryBudget {
+  id               String   @id @default(cuid())
+  categoryId       String
+  category         Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  year             Int
+  plannedAmountEur Decimal  @db.Decimal(10, 2)
+
+  @@unique([categoryId, year])
 }
 
 model CategoryProposal {

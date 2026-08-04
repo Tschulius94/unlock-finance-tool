@@ -53,6 +53,14 @@ function totalTreeSize(tree) {
 }
 
 async function main() {
+  // Only ever bootstrap an empty table. Re-seeding a populated one would
+  // resurrect categories the treasurer deliberately deleted, on every deploy.
+  const count = await prisma.category.count()
+  if (count > 0) {
+    console.log(`↩︎  ${count} Kategorien vorhanden – Seed übersprungen.`)
+    return
+  }
+
   console.log('🌱 Seeding categories (upsert – existing categories are kept as-is)...')
 
   const incomeCreated = await seedTree(incomeTree, 'income')

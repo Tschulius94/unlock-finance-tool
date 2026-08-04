@@ -18,10 +18,23 @@ model Expense {
   categoryParent      String
   purchaseDate        DateTime
   amountEur           Decimal   @db.Decimal(10, 2)
+  // Always derived from paymentMode ("reimbursement"); kept because the CSV
+  // export and all pre-paymentMode rows still rely on it.
   reimbursementNeeded Boolean
+  // "reimbursement"   = a member paid privately and needs the money back
+  // "association_pay" = an invoice exists that the association still has to pay
+  // "already_paid"    = was already paid straight from the association account
+  paymentMode         String   @default("reimbursement")
+  // Only meaningful for "association_pay": the submitter confirms the payment
+  // details were handed to someone authorized on the account.
+  paymentAuthorizedConfirmed Boolean @default(false)
+  paymentInfoPath     String?
+  // The category on this entry was proposed but not yet approved – it needs a
+  // valid category before the entry counts as properly booked.
+  categoryPending     Boolean   @default(false)
   iban                String?
   comment             String?
-  status              String    @default("pending") // "pending" | "reimbursed" | "paid"
+  status              String    @default("pending") // "pending" | "open_payment" | "reimbursed" | "paid"
   reimbursedAt        DateTime?
   treasurerNote       String?
   festivalYear        Int
@@ -31,23 +44,24 @@ model Expense {
 }
 
 model Income {
-  id             String   @id @default(cuid())
-  createdAt      DateTime @default(now())
-  description    String
-  receivedFrom   String
-  category       String
-  categoryParent String
-  incomeDate     DateTime
-  amountEur      Decimal  @db.Decimal(10, 2)
-  comment        String?
-  festivalYear   Int
-  receiptPath    String?
+  id              String   @id @default(cuid())
+  createdAt       DateTime @default(now())
+  description     String
+  receivedFrom    String
+  category        String
+  categoryParent  String
+  incomeDate      DateTime
+  amountEur       Decimal  @db.Decimal(10, 2)
+  comment         String?
+  festivalYear    Int
+  receiptPath     String?
+  categoryPending Boolean  @default(false)
 }
 
 // A template for a periodically-recurring expense (e.g. monthly storage rent).
-// Each due occurrence materializes as a normal Expense (status "pending", or
-// "paid" when reimbursementNeeded is false), linked back here via
-// Expense.recurringExpenseId, so the treasurer confirms every occurrence
+// Each due occurrence materializes as a normal Expense whose initial status
+// follows paymentMode ("pending" / "open_payment" / "paid"), linked back here
+// via Expense.recurringExpenseId, so the treasurer confirms every occurrence
 // exactly like a one-off expense.
 model RecurringExpense {
   id                  String    @id @default(cuid())
@@ -58,6 +72,7 @@ model RecurringExpense {
   amountEur           Decimal   @db.Decimal(10, 2)
   paidTo              String
   reimbursementNeeded Boolean
+  paymentMode         String    @default("reimbursement")
   iban                String?
   purchasedBy         String
   comment             String?
@@ -109,4 +124,7 @@ model CategoryProposal {
   categoryType       String   // "expense" | "income"
   proposedBy         String
   status             String   @default("open") // "open" | "reviewed"
+  // true = the Ober-category named in parentCategoryName does not exist yet
+  // and is created along with the proposal when it is accepted
+  parentIsNew        Boolean  @default(false)
 }

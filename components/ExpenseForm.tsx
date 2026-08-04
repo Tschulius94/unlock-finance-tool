@@ -1,20 +1,46 @@
 'use client'
 
-import { useState, useEffect, useMemo, useRef } from 'react'
-
-interface CategoryNode {
-  id: string
-  name: string
-  type: string
-  children: { id: string; name: string; type: string }[]
-}
+import { useState, useEffect, useRef } from 'react'
+import CategoryPicker, {
+  CategoryNode,
+  CategorySelection,
+  CategorySelectionErrors,
+  emptyCategorySelection,
+  hasCategoryErrors,
+  isAnythingProposed,
+  isParentNew,
+  resolvedCategoryName,
+  resolvedParentName,
+  validateCategorySelection,
+} from './CategoryPicker'
 
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024
 const RECEIPT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp'
 
+type PaymentMode = 'reimbursement' | 'association_pay' | 'already_paid'
+
+const PAYMENT_OPTIONS: { value: PaymentMode; title: string; hint: string }[] = [
+  {
+    value: 'reimbursement',
+    title: 'Ich habe ausgelegt und brauche eine Erstattung',
+    hint: 'Du hast privat bezahlt. Der Verein überweist dir das Geld zurück.',
+  },
+  {
+    value: 'association_pay',
+    title: 'Soll vom Unlock-Konto bezahlt werden',
+    hint: 'Es liegt eine Rechnung vor, die der Verein noch überweisen muss.',
+  },
+  {
+    value: 'already_paid',
+    title: 'Wurde bereits vom Unlock-Konto bezahlt',
+    hint: 'Nur zur Dokumentation – es ist nichts mehr zu tun.',
+  },
+]
+
 export default function ExpenseForm() {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const paymentInfoInputRef = useRef<HTMLInputElement>(null)
 
   const [obers, setObers] = useState<CategoryNode[]>([])
   const [loading, setLoading] = useState(false)
@@ -22,17 +48,17 @@ export default function ExpenseForm() {
   const [error, setError] = useState('')
   const [receiptFile, setReceiptFile] = useState<File | null>(null)
   const [receiptError, setReceiptError] = useState('')
+  const [paymentInfoFile, setPaymentInfoFile] = useState<File | null>(null)
+  const [paymentInfoError, setPaymentInfoError] = useState('')
+  const [categorySelection, setCategorySelection] = useState<CategorySelection>(emptyCategorySelection)
+  const [categoryErrors, setCategoryErrors] = useState<CategorySelectionErrors>({})
 
   const [form, setForm] = useState({
     itemDescription: '',
-    categoryParent: '',
-    category: '',
-    categoryProposal: '',
-    categoryProposalScope: 'ober' as 'ober' | 'unter',
-    categoryProposalParent: '',
     purchaseDate: new Date().toISOString().split('T')[0],
     amountEur: '',
-    reimbursementNeeded: true,
+    paymentMode: 'reimbursement' as PaymentMode,
+    paymentAuthorizedConfirmed: false,
     iban: '',
     purchasedBy: '',
     paidTo: '',
@@ -50,30 +76,22 @@ export default function ExpenseForm() {
       .catch(() => setError('Kategorien konnten nicht geladen werden.'))
   }, [basePath])
 
-  const unterOptions = useMemo(
-    () => obers.find((o) => o.name === form.categoryParent)?.children ?? [],
-    [obers, form.categoryParent]
-  )
-
   function set(field: string, value: string | boolean) {
     setForm((prev) => ({ ...prev, [field]: value }))
   }
 
-  function setOberkategorie(value: string) {
-    setForm((prev) => ({ ...prev, categoryParent: value, category: '' }))
+  function updateCategory(next: CategorySelection) {
+    setCategorySelection(next)
+    if (hasCategoryErrors(categoryErrors)) setCategoryErrors(validateCategorySelection(next))
   }
 
   function resetForm() {
     setForm({
       itemDescription: '',
-      categoryParent: '',
-      category: '',
-      categoryProposal: '',
-      categoryProposalScope: 'ober',
-      categoryProposalParent: '',
       purchaseDate: new Date().toISOString().split('T')[0],
       amountEur: '',
-      reimbursementNeeded: true,
+      paymentMode: 'reimbursement',
+      paymentAuthorizedConfirmed: false,
       iban: '',
       purchasedBy: '',
       paidTo: '',
@@ -83,46 +101,69 @@ export default function ExpenseForm() {
       startDate: new Date().toISOString().split('T')[0],
       endDate: '',
     })
+    setCategorySelection(emptyCategorySelection)
+    setCategoryErrors({})
     setReceiptFile(null)
     setReceiptError('')
+    setPaymentInfoFile(null)
+    setPaymentInfoError('')
     if (fileInputRef.current) fileInputRef.current.value = ''
+    if (paymentInfoInputRef.current) paymentInfoInputRef.current.value = ''
   }
 
-  function handleReceiptChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0] || null
-    setReceiptError('')
-    if (!file) {
-      setReceiptFile(null)
-      return
+  function makeFileHandler(
+    setFile: (f: File | null) => void,
+    setFileError: (m: string) => void
+  ) {
+    return (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0] || null
+      setFileError('')
+      if (!file) {
+        setFile(null)
+        return
+      }
+      if (file.size > MAX_RECEIPT_BYTES) {
+        setFileError('Die Datei ist zu groß (maximal 10 MB).')
+        setFile(null)
+        e.target.value = ''
+        return
+      }
+      setFile(file)
     }
-    if (file.size > MAX_RECEIPT_BYTES) {
-      setReceiptError('Die Datei ist zu groß (maximal 10 MB).')
-      setReceiptFile(null)
-      e.target.value = ''
-      return
-    }
-    setReceiptFile(file)
   }
+
+  const handleReceiptChange = makeFileHandler(setReceiptFile, setReceiptError)
+  const handlePaymentInfoChange = makeFileHandler(setPaymentInfoFile, setPaymentInfoError)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+
+    const nextCategoryErrors = validateCategorySelection(categorySelection)
+    setCategoryErrors(nextCategoryErrors)
+    if (hasCategoryErrors(nextCategoryErrors)) return
+
     setLoading(true)
     setError('')
 
+    const parentName = resolvedParentName(categorySelection)
+    const categoryName = resolvedCategoryName(categorySelection)
+    const proposed = isAnythingProposed(categorySelection)
+
     const fd = new FormData()
     fd.append('itemDescription', form.itemDescription)
-    fd.append('category', form.category)
-    fd.append('categoryParent', form.categoryParent)
-    if (form.categoryProposal.trim()) {
-      fd.append('categoryProposal', form.categoryProposal.trim())
-      fd.append('categoryProposalScope', form.categoryProposalScope)
-      if (form.categoryProposalScope === 'unter') {
-        fd.append('categoryProposalParent', form.categoryProposalParent)
-      }
+    fd.append('category', categoryName)
+    fd.append('categoryParent', parentName)
+    fd.append('categoryPending', String(proposed))
+    if (proposed) {
+      fd.append('categoryProposal', categoryName)
+      fd.append('categoryProposalScope', 'unter')
+      fd.append('categoryProposalParent', parentName)
+      fd.append('categoryProposalParentIsNew', String(isParentNew(categorySelection)))
     }
     fd.append('amountEur', form.amountEur)
-    fd.append('reimbursementNeeded', String(form.reimbursementNeeded))
-    if (form.reimbursementNeeded) fd.append('iban', form.iban)
+    fd.append('paymentMode', form.paymentMode)
+    fd.append('paymentAuthorizedConfirmed', String(form.paymentAuthorizedConfirmed))
+    if (form.paymentMode === 'reimbursement') fd.append('iban', form.iban)
     fd.append('purchasedBy', form.purchasedBy)
     fd.append('paidTo', form.paidTo)
     if (form.comment) fd.append('comment', form.comment)
@@ -135,6 +176,9 @@ export default function ExpenseForm() {
       fd.append('purchaseDate', form.purchaseDate)
     }
     if (receiptFile) fd.append('receipt', receiptFile)
+    if (form.paymentMode === 'association_pay' && paymentInfoFile) {
+      fd.append('paymentInfo', paymentInfoFile)
+    }
 
     try {
       const res = await fetch(`${basePath}/api/expenses`, {
@@ -160,6 +204,9 @@ export default function ExpenseForm() {
   const inputClass =
     'w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors disabled:opacity-50'
   const labelClass = 'block text-sm font-medium text-gray-400 mb-2'
+  const fileInputClass =
+    inputClass +
+    ' file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-amber-500 file:text-gray-950 file:font-medium file:cursor-pointer cursor-pointer'
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -187,108 +234,15 @@ export default function ExpenseForm() {
         />
       </div>
 
-      {/* Category: Ober + Unter */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label className={labelClass}>Oberkategorie *</label>
-          <select
-            value={form.categoryParent}
-            onChange={(e) => setOberkategorie(e.target.value)}
-            required
-            className={inputClass}
-          >
-            <option value="">Bitte auswählen …</option>
-            {obers.map((o) => (
-              <option key={o.id} value={o.name}>
-                {o.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className={labelClass}>Unterkategorie *</label>
-          <select
-            value={form.category}
-            onChange={(e) => set('category', e.target.value)}
-            required
-            disabled={!form.categoryParent}
-            className={inputClass}
-          >
-            <option value="">Bitte auswählen …</option>
-            {unterOptions.map((c) => (
-              <option key={c.id} value={c.name}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Category Proposal */}
-      <div className="space-y-3 p-4 bg-gray-800/50 rounded-xl border border-gray-800">
-        <div>
-          <label className={labelClass}>Neue Kategorie vorschlagen (optional)</label>
-          <input
-            type="text"
-            value={form.categoryProposal}
-            onChange={(e) => set('categoryProposal', e.target.value)}
-            placeholder="Name der gewünschten neuen Kategorie"
-            className={inputClass}
-          />
-        </div>
-        {form.categoryProposal.trim() && (
-          <>
-            <div>
-              <label className={labelClass}>Art des Vorschlags</label>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => set('categoryProposalScope', 'ober')}
-                  className={`p-2.5 rounded-xl border-2 transition-all text-sm font-medium ${
-                    form.categoryProposalScope === 'ober'
-                      ? 'border-amber-500 bg-amber-500/10 text-amber-400'
-                      : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-600'
-                  }`}
-                >
-                  Neue Oberkategorie
-                </button>
-                <button
-                  type="button"
-                  onClick={() => set('categoryProposalScope', 'unter')}
-                  className={`p-2.5 rounded-xl border-2 transition-all text-sm font-medium ${
-                    form.categoryProposalScope === 'unter'
-                      ? 'border-amber-500 bg-amber-500/10 text-amber-400'
-                      : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-600'
-                  }`}
-                >
-                  Neue Unterkategorie
-                </button>
-              </div>
-            </div>
-            {form.categoryProposalScope === 'unter' && (
-              <div>
-                <label className={labelClass}>Unter welche Oberkategorie einordnen? *</label>
-                <select
-                  value={form.categoryProposalParent}
-                  onChange={(e) => set('categoryProposalParent', e.target.value)}
-                  required
-                  className={inputClass}
-                >
-                  <option value="">Bitte auswählen …</option>
-                  {obers.map((o) => (
-                    <option key={o.id} value={o.name}>
-                      {o.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </>
-        )}
-        <p className="text-xs text-gray-500">
-          Vorschläge werden dem Kassenwart zur Prüfung angezeigt.
-        </p>
-      </div>
+      {/* Category: Ober + Unter, proposals included */}
+      <CategoryPicker
+        obers={obers}
+        value={categorySelection}
+        onChange={updateCategory}
+        errors={categoryErrors}
+        inputClass={inputClass}
+        labelClass={labelClass}
+      />
 
       {/* Recurring toggle */}
       <label className="flex items-start gap-3 p-4 bg-gray-800/50 rounded-xl border border-gray-800 cursor-pointer">
@@ -343,7 +297,7 @@ export default function ExpenseForm() {
         </div>
       ) : (
         <div>
-          <label className={labelClass}>Kaufdatum *</label>
+          <label className={labelClass}>Kaufdatum (Rechnungsdatum) *</label>
           <input
             type="date"
             value={form.purchaseDate}
@@ -351,6 +305,11 @@ export default function ExpenseForm() {
             required
             className={inputClass}
           />
+          <div className="mt-2 bg-gray-800/60 border border-gray-700 rounded-xl p-3 text-xs text-gray-400">
+            ℹ️ Bitte das Datum der Rechnung bzw. der tatsächlichen Überweisung eintragen – nicht das
+            Datum, an dem du dieses Formular ausfüllst. Für die Einnahmen-Überschuss-Rechnung des
+            Vereins zählt allein der Tag, an dem das Geld geflossen ist.
+          </div>
         </div>
       )}
 
@@ -369,29 +328,40 @@ export default function ExpenseForm() {
         />
       </div>
 
-      {/* Reimbursement toggle */}
+      {/* Payment mode */}
       <div>
-        <label className={labelClass}>Ist eine Erstattung notwendig? *</label>
-        <div className="grid grid-cols-2 gap-3">
-          {([true, false] as const).map((needed) => (
-            <button
-              key={String(needed)}
-              type="button"
-              onClick={() => set('reimbursementNeeded', needed)}
-              className={`flex items-center justify-center gap-2 p-3 rounded-xl border-2 transition-all text-sm font-medium ${
-                form.reimbursementNeeded === needed
-                  ? 'border-amber-500 bg-amber-500/10 text-amber-400'
-                  : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-600'
+        <label className={labelClass}>Wie wird das bezahlt? *</label>
+        <div className="space-y-3">
+          {PAYMENT_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className={`block border rounded-xl p-3 cursor-pointer transition-colors ${
+                form.paymentMode === option.value
+                  ? 'border-amber-500 bg-amber-500/5'
+                  : 'border-gray-700 bg-gray-800/50 hover:border-gray-600'
               }`}
             >
-              {needed ? 'Ja' : 'Nein'}
-            </button>
+              <div className="flex items-start gap-3">
+                <input
+                  type="radio"
+                  name="paymentMode"
+                  value={option.value}
+                  checked={form.paymentMode === option.value}
+                  onChange={() => set('paymentMode', option.value)}
+                  className="mt-1 w-4 h-4 accent-amber-500 shrink-0"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-white">{option.title}</span>
+                  <span className="block text-xs text-gray-400 mt-0.5">{option.hint}</span>
+                </span>
+              </div>
+            </label>
           ))}
         </div>
       </div>
 
       {/* IBAN – only relevant when a reimbursement is due */}
-      {form.reimbursementNeeded && (
+      {form.paymentMode === 'reimbursement' && (
         <div>
           <label className={labelClass}>IBAN *</label>
           <input
@@ -402,6 +372,47 @@ export default function ExpenseForm() {
             required
             className={inputClass}
           />
+        </div>
+      )}
+
+      {/* Extra fields for invoices the association still has to pay */}
+      {form.paymentMode === 'association_pay' && (
+        <div className="space-y-5">
+          <div>
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.paymentAuthorizedConfirmed}
+                onChange={(e) => set('paymentAuthorizedConfirmed', e.target.checked)}
+                required
+                className="mt-1 w-4 h-4 accent-amber-500 shrink-0"
+              />
+              <span className="text-sm text-gray-300">
+                Ich habe alle Zahlungsmodalitäten an eine im Konto bevollmächtigte Person weitergegeben
+                und die Zahlung so angewiesen.
+              </span>
+            </label>
+            <p className="text-xs text-gray-500 mt-1">
+              So ist sichergestellt, dass alle Infos beim Kassenwart liegen und die Zahlung ausgeführt
+              werden kann.
+            </p>
+          </div>
+
+          <div>
+            <label className={labelClass}>Zahlungsinformationen / Rechnung (optional)</label>
+            <input
+              ref={paymentInfoInputRef}
+              type="file"
+              accept={RECEIPT_ACCEPT}
+              onChange={handlePaymentInfoChange}
+              className={fileInputClass}
+            />
+            <p className="text-xs text-gray-500 mt-1">PDF oder Bild (JPG, PNG, WebP), maximal 10 MB.</p>
+            {paymentInfoError && <p className="text-red-400 text-xs mt-1">{paymentInfoError}</p>}
+            {paymentInfoFile && !paymentInfoError && (
+              <p className="text-xs text-gray-400 mt-1">Ausgewählt: {paymentInfoFile.name}</p>
+            )}
+          </div>
         </div>
       )}
 
@@ -439,7 +450,7 @@ export default function ExpenseForm() {
           type="file"
           accept={RECEIPT_ACCEPT}
           onChange={handleReceiptChange}
-          className={inputClass + ' file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-amber-500 file:text-gray-950 file:font-medium file:cursor-pointer cursor-pointer'}
+          className={fileInputClass}
         />
         <p className="text-xs text-gray-500 mt-1">PDF oder Bild (JPG, PNG, WebP), maximal 10 MB.</p>
         {receiptError && <p className="text-red-400 text-xs mt-1">{receiptError}</p>}
@@ -462,7 +473,7 @@ export default function ExpenseForm() {
 
       <button
         type="submit"
-        disabled={loading || !!receiptError}
+        disabled={loading || !!receiptError || !!paymentInfoError}
         className="w-full bg-amber-500 hover:bg-amber-400 disabled:bg-gray-700 disabled:text-gray-500 text-gray-950 font-semibold py-3 px-4 rounded-xl transition-colors text-base"
       >
         {loading

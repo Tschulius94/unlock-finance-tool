@@ -3,16 +3,20 @@ import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/session'
 import { z } from 'zod'
 import { ReceiptUploadError, saveReceiptFile, validateReceiptFile } from '@/lib/uploads'
+import { PAYMENT_MODES, initialStatusFor } from '@/lib/paymentModes'
 
 const baseExpenseFields = {
   itemDescription: z.string().min(1, 'Beschreibung erforderlich'),
   category: z.string().min(1, 'Kategorie erforderlich'),
   categoryParent: z.string().min(1, 'Oberkategorie erforderlich'),
+  categoryPending: z.boolean(),
   categoryProposal: z.string().optional(),
   categoryProposalScope: z.enum(['ober', 'unter']).optional(),
   categoryProposalParent: z.string().optional(),
+  categoryProposalParentIsNew: z.boolean().optional(),
   amountEur: z.number().positive('Betrag muss positiv sein'),
-  reimbursementNeeded: z.boolean(),
+  paymentMode: z.enum(PAYMENT_MODES),
+  paymentAuthorizedConfirmed: z.boolean(),
   iban: z.string().optional(),
   purchasedBy: z.string().min(1, 'Name erforderlich'),
   paidTo: z.string().min(1, 'Empfänger erforderlich'),
@@ -36,13 +40,15 @@ const recurringExpenseSchema = z.object({
 const expenseSchema = z
   .discriminatedUnion('isRecurring', [oneTimeExpenseSchema, recurringExpenseSchema])
   .superRefine((data, ctx) => {
-    if (data.reimbursementNeeded && !data.iban?.trim()) {
+    if (data.paymentMode === 'reimbursement' && !data.iban?.trim()) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'IBAN erforderlich', path: ['iban'] })
     }
   })
 
 // IBAN and the treasurer's internal note are only for the treasurer's eyes –
-// strip them for members before returning entries.
+// strip them for members before returning entries. Document paths stay in:
+// the treasurer previews them in the detail modal, and the receipts route
+// does its own auth check anyway.
 function maskSensitiveFields<T extends { iban?: string | null; treasurerNote?: string | null }>(
   expense: T,
   role: string | undefined
@@ -61,12 +67,14 @@ export async function GET(request: NextRequest) {
   const person = searchParams.get('person')
   const dateFrom = searchParams.get('dateFrom')
   const dateTo = searchParams.get('dateTo')
+  const categoryPending = searchParams.get('categoryPending') === 'true'
   const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
 
   const where: Record<string, unknown> = { festivalYear }
   if (status && status !== 'all') where.status = status
   if (category) where.category = category
   if (person) where.purchasedBy = { contains: person, mode: 'insensitive' }
+  if (categoryPending) where.categoryPending = true
   if (dateFrom || dateTo) {
     const dateFilter: Record<string, Date> = {}
     if (dateFrom) dateFilter.gte = new Date(dateFrom)
@@ -91,11 +99,14 @@ export async function POST(request: NextRequest) {
     itemDescription: formData.get('itemDescription') as string,
     category: formData.get('category') as string,
     categoryParent: formData.get('categoryParent') as string,
+    categoryPending: formData.get('categoryPending') === 'true',
     categoryProposal: (formData.get('categoryProposal') as string) || undefined,
     categoryProposalScope: (formData.get('categoryProposalScope') as string) || undefined,
     categoryProposalParent: (formData.get('categoryProposalParent') as string) || undefined,
+    categoryProposalParentIsNew: formData.get('categoryProposalParentIsNew') === 'true',
     amountEur: parseFloat(formData.get('amountEur') as string),
-    reimbursementNeeded: formData.get('reimbursementNeeded') === 'true',
+    paymentMode: (formData.get('paymentMode') as string) || 'reimbursement',
+    paymentAuthorizedConfirmed: formData.get('paymentAuthorizedConfirmed') === 'true',
     iban: (formData.get('iban') as string) || undefined,
     purchasedBy: formData.get('purchasedBy') as string,
     paidTo: formData.get('paidTo') as string,
@@ -115,22 +126,34 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  const data = parsed.data
+
+  if (data.paymentMode === 'association_pay' && data.paymentAuthorizedConfirmed !== true) {
+    return NextResponse.json(
+      { error: 'Bitte bestätige, dass die Zahlungsmodalitäten weitergegeben wurden.' },
+      { status: 400 }
+    )
+  }
+
   const receiptFile = formData.get('receipt')
   const hasReceipt = receiptFile instanceof File && receiptFile.size > 0
-  if (hasReceipt) {
+  const paymentInfoFile = formData.get('paymentInfo')
+  const hasPaymentInfo =
+    data.paymentMode === 'association_pay' && paymentInfoFile instanceof File && paymentInfoFile.size > 0
+
+  for (const file of [hasReceipt ? receiptFile : null, hasPaymentInfo ? paymentInfoFile : null]) {
+    if (!file) continue
     try {
-      validateReceiptFile(receiptFile as File)
+      validateReceiptFile(file as File)
     } catch (err) {
       const message = err instanceof ReceiptUploadError ? err.message : 'Beleg konnte nicht verarbeitet werden.'
       return NextResponse.json({ error: message }, { status: 400 })
     }
   }
 
-  const data = parsed.data
   const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
-  // No reimbursement due means the association already paid directly – the
-  // entry is settled on creation, no treasurer confirmation step needed.
-  const initialStatus = data.reimbursementNeeded ? 'pending' : 'paid'
+  const initialStatus = initialStatusFor(data.paymentMode)
+  const reimbursementNeeded = data.paymentMode === 'reimbursement'
 
   let expense
   if (data.isRecurring) {
@@ -141,7 +164,8 @@ export async function POST(request: NextRequest) {
         categoryParent: data.categoryParent,
         amountEur: data.amountEur,
         paidTo: data.paidTo,
-        reimbursementNeeded: data.reimbursementNeeded,
+        reimbursementNeeded,
+        paymentMode: data.paymentMode,
         iban: data.iban || null,
         purchasedBy: data.purchasedBy,
         comment: data.comment || null,
@@ -158,10 +182,13 @@ export async function POST(request: NextRequest) {
         itemDescription: data.itemDescription,
         category: data.category,
         categoryParent: data.categoryParent,
+        categoryPending: data.categoryPending,
         paidTo: data.paidTo,
         purchaseDate: new Date(data.startDate),
         amountEur: data.amountEur,
-        reimbursementNeeded: data.reimbursementNeeded,
+        reimbursementNeeded,
+        paymentMode: data.paymentMode,
+        paymentAuthorizedConfirmed: data.paymentAuthorizedConfirmed,
         iban: data.iban || null,
         purchasedBy: data.purchasedBy,
         comment: data.comment || null,
@@ -176,10 +203,13 @@ export async function POST(request: NextRequest) {
         itemDescription: data.itemDescription,
         category: data.category,
         categoryParent: data.categoryParent,
+        categoryPending: data.categoryPending,
         paidTo: data.paidTo,
         purchaseDate: new Date(data.purchaseDate),
         amountEur: data.amountEur,
-        reimbursementNeeded: data.reimbursementNeeded,
+        reimbursementNeeded,
+        paymentMode: data.paymentMode,
+        paymentAuthorizedConfirmed: data.paymentAuthorizedConfirmed,
         iban: data.iban || null,
         purchasedBy: data.purchasedBy,
         comment: data.comment || null,
@@ -189,13 +219,27 @@ export async function POST(request: NextRequest) {
     })
   }
 
+  // The entry itself is already saved – don't lose it over a file I/O hiccup.
   if (hasReceipt) {
     try {
       const receiptPath = await saveReceiptFile(receiptFile as File, 'expenses', expense.id)
       expense = await prisma.expense.update({ where: { id: expense.id }, data: { receiptPath } })
     } catch (err) {
-      // The entry itself is already saved – don't lose it over a receipt I/O hiccup.
       console.error('Beleg konnte nicht gespeichert werden:', err)
+    }
+  }
+
+  if (hasPaymentInfo) {
+    try {
+      const paymentInfoPath = await saveReceiptFile(
+        paymentInfoFile as File,
+        'expenses',
+        expense.id,
+        'payment'
+      )
+      expense = await prisma.expense.update({ where: { id: expense.id }, data: { paymentInfoPath } })
+    } catch (err) {
+      console.error('Zahlungsinformationen konnten nicht gespeichert werden:', err)
     }
   }
 
@@ -207,6 +251,7 @@ export async function POST(request: NextRequest) {
         proposedName: data.categoryProposal.trim(),
         proposalScope: scope,
         parentCategoryName: scope === 'unter' ? data.categoryProposalParent?.trim() || null : null,
+        parentIsNew: scope === 'unter' && data.categoryProposalParentIsNew === true,
         categoryType: 'expense',
         proposedBy: data.purchasedBy,
       },

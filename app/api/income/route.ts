@@ -8,9 +8,11 @@ const incomeSchema = z.object({
   description: z.string().min(1, 'Beschreibung erforderlich'),
   category: z.string().min(1, 'Kategorie erforderlich'),
   categoryParent: z.string().min(1, 'Oberkategorie erforderlich'),
+  categoryPending: z.boolean(),
   categoryProposal: z.string().optional(),
   categoryProposalScope: z.enum(['ober', 'unter']).optional(),
   categoryProposalParent: z.string().optional(),
+  categoryProposalParentIsNew: z.boolean().optional(),
   categoryProposalBy: z.string().optional(),
   receivedFrom: z.string().min(1, 'Erhalten von ist erforderlich'),
   incomeDate: z.string(),
@@ -27,11 +29,13 @@ export async function GET(request: NextRequest) {
   const person = searchParams.get('person')
   const dateFrom = searchParams.get('dateFrom')
   const dateTo = searchParams.get('dateTo')
+  const categoryPending = searchParams.get('categoryPending') === 'true'
   const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
 
   const where: Record<string, unknown> = { festivalYear }
   if (category) where.category = category
   if (person) where.receivedFrom = { contains: person, mode: 'insensitive' }
+  if (categoryPending) where.categoryPending = true
   if (dateFrom || dateTo) {
     const dateFilter: Record<string, Date> = {}
     if (dateFrom) dateFilter.gte = new Date(dateFrom)
@@ -56,9 +60,11 @@ export async function POST(request: NextRequest) {
     description: formData.get('description') as string,
     category: formData.get('category') as string,
     categoryParent: formData.get('categoryParent') as string,
+    categoryPending: formData.get('categoryPending') === 'true',
     categoryProposal: (formData.get('categoryProposal') as string) || undefined,
     categoryProposalScope: (formData.get('categoryProposalScope') as string) || undefined,
     categoryProposalParent: (formData.get('categoryProposalParent') as string) || undefined,
+    categoryProposalParentIsNew: formData.get('categoryProposalParentIsNew') === 'true',
     categoryProposalBy: (formData.get('categoryProposalBy') as string) || undefined,
     receivedFrom: formData.get('receivedFrom') as string,
     incomeDate: formData.get('incomeDate') as string,
@@ -93,6 +99,7 @@ export async function POST(request: NextRequest) {
       description: data.description,
       category: data.category,
       categoryParent: data.categoryParent,
+      categoryPending: data.categoryPending,
       receivedFrom: data.receivedFrom,
       incomeDate: new Date(data.incomeDate),
       amountEur: data.amountEur,
@@ -118,6 +125,7 @@ export async function POST(request: NextRequest) {
         proposedName: data.categoryProposal.trim(),
         proposalScope: scope,
         parentCategoryName: scope === 'unter' ? data.categoryProposalParent?.trim() || null : null,
+        parentIsNew: scope === 'unter' && data.categoryProposalParentIsNew === true,
         categoryType: 'income',
         proposedBy: data.categoryProposalBy?.trim() || data.receivedFrom,
       },

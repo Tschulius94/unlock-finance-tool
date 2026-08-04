@@ -11,18 +11,20 @@ export const metadata = {
 export default async function VerwaltungPage({
   searchParams,
 }: {
-  searchParams: { status?: string }
+  searchParams: { status?: string; categoryPending?: string }
 }) {
   await requireTreasurer()
 
   const initialStatus = searchParams.status === 'pending' ? 'pending' : 'all'
+  const initialCategoryPending = searchParams.categoryPending === 'true'
   const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
-  const [incomeList, proposalCount] = await Promise.all([
+  const [incomeList, proposalCount, pendingCategoryCount] = await Promise.all([
     prisma.income.findMany({
       where: { festivalYear },
       orderBy: { createdAt: 'desc' },
     }),
     prisma.categoryProposal.count({ where: { status: 'open' } }),
+    prisma.expense.count({ where: { festivalYear, categoryPending: true } }),
   ])
 
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -38,6 +40,14 @@ export default async function VerwaltungPage({
             <p className="text-gray-400 text-sm mt-1">Kassenwart-Bereich · Festivaljahr {festivalYear}</p>
           </div>
           <div className="flex gap-2 flex-wrap">
+            {pendingCategoryCount > 0 && (
+              <Link
+                href="/verwaltung?categoryPending=true"
+                className="px-4 py-2 bg-amber-900/20 border border-amber-700/50 hover:bg-amber-900/40 text-amber-300 rounded-xl text-sm transition-colors"
+              >
+                ⚠️ {pendingCategoryCount} ohne Kategorie
+              </Link>
+            )}
             <Link
               href="/verwaltung/kategorien"
               className="relative px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-xl text-sm transition-colors"
@@ -67,7 +77,7 @@ export default async function VerwaltungPage({
         {/* Expense Ticket List */}
         <section>
           <h2 className="text-lg font-semibold text-white mb-4">Ausgaben</h2>
-          <TicketList initialStatus={initialStatus} />
+          <TicketList initialStatus={initialStatus} initialCategoryPending={initialCategoryPending} />
         </section>
 
         {/* Income List */}

@@ -7,7 +7,7 @@ Mitglieder können Ausgaben und Einnahmen einreichen, der Kassenwart verwaltet a
 
 ## Tech-Stack
 
-- **Next.js 14** (App Router) – `basePath: /finanzen`
+- **Next.js 14** (App Router) – wird am Domain-Root ausgeliefert
 - **PostgreSQL** + **Prisma** ORM
 - **iron-session** für Authentifizierung (cookie-basiert, keine Accounts)
 - **Tailwind CSS** – Dark Theme, mobile-first
@@ -42,7 +42,7 @@ npm run db:seed
 npm run dev
 ```
 
-Die App läuft dann unter: **http://localhost:3000/finanzen**
+Die App läuft dann unter: **http://localhost:3000**
 
 ### Umgebungsvariablen (`.env`)
 
@@ -52,8 +52,13 @@ Die App läuft dann unter: **http://localhost:3000/finanzen**
 | `MEMBER_PASSWORD` | Passwort für Mitglieder |
 | `TREASURER_PASSWORD` | Passwort für den Kassenwart |
 | `SESSION_SECRET` | Zufälliger String, mind. 32 Zeichen |
-| `FESTIVAL_YEAR` | Aktuelles Festivaljahr (z. B. `2025`) |
-| `NEXT_PUBLIC_BASE_PATH` | Basis-Pfad, muss `/finanzen` sein |
+| `FESTIVAL_YEAR` | Aktuelles Festivaljahr (z. B. `2026`) |
+| `NEXT_PUBLIC_BASE_PATH` | **Leer lassen.** Die App wird am Domain-Root ausgeliefert |
+
+> ⚠️ `NEXT_PUBLIC_BASE_PATH` muss leer bleiben. Ein gesetzter Wert (z. B.
+> `/finanzen`) lässt jeden API-Call und jede Seite ins 404 laufen, weil
+> `basePath` nicht mehr in der `next.config.js` steht – siehe
+> [Betrieb unter einem Unterpfad](#betrieb-unter-einem-unterpfad).
 
 ---
 
@@ -73,8 +78,8 @@ git push origin main
 #    MEMBER_PASSWORD     → Wunschpasswort
 #    TREASURER_PASSWORD  → Wunschpasswort
 #    SESSION_SECRET      → mind. 32 zufällige Zeichen
-#    FESTIVAL_YEAR       → 2025
-#    NEXT_PUBLIC_BASE_PATH → /finanzen
+#    FESTIVAL_YEAR       → 2026
+#    NEXT_PUBLIC_BASE_PATH → leer lassen (nicht setzen)
 
 # 4. Deploy auslösen
 ```
@@ -130,9 +135,9 @@ docker compose up -d --build
 ```nginx
 server {
     listen 80;
-    server_name dein-server.local;
+    server_name finanzen.dein-server.local;
 
-    location /finanzen {
+    location / {
         proxy_pass http://localhost:3000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -147,7 +152,20 @@ ln -s /etc/nginx/sites-available/festival-finance /etc/nginx/sites-enabled/
 nginx -t && systemctl reload nginx
 ```
 
-Die App ist erreichbar unter: **http://dein-server.local/finanzen**
+Die App ist erreichbar unter: **http://finanzen.dein-server.local**
+
+### Betrieb unter einem Unterpfad
+
+Die App kennt keinen Basis-Pfad mehr (`basePath` wurde aus der
+`next.config.js` entfernt). Ein Reverse Proxy, der nur ein Präfix wegschneidet
+(`location /finanzen` → `proxy_pass`), funktioniert deshalb **nicht**: alle
+Asset-URLs (`/_next/…`), internen Links und Redirects zeigen weiterhin auf den
+Domain-Root und laufen ins Leere.
+
+Empfohlen ist eine eigene (Sub-)Domain wie oben. Soll es zwingend ein
+Unterpfad sein, muss `basePath: '/finanzen'` wieder in die `next.config.js`
+**und** `NEXT_PUBLIC_BASE_PATH=/finanzen` in die `.env` – beides zusammen, sonst
+bricht die App.
 
 ### Nützliche Docker-Befehle
 
@@ -216,8 +234,8 @@ DATABASE_URL=postgresql://festivalfinance:festivalfinance@db:5432/festivalfinanc
 MEMBER_PASSWORD=... (gleich wie auf Vercel)
 TREASURER_PASSWORD=...
 SESSION_SECRET=... (gleich wie auf Vercel, sonst werden alle Sessions ungültig)
-FESTIVAL_YEAR=2025
-NEXT_PUBLIC_BASE_PATH=/finanzen
+FESTIVAL_YEAR=2026
+NEXT_PUBLIC_BASE_PATH=
 ```
 
 ### Schritt 7: Verifikation
@@ -272,14 +290,18 @@ docker compose up -d
 
 | Pfad | Beschreibung | Zugang |
 |---|---|---|
-| `/finanzen/login` | Anmeldeseite | Öffentlich |
-| `/finanzen/dashboard` | Finanzübersicht (Kennzahlen, Tortendiagramme) | Alle |
-| `/finanzen/ausgabe-einreichen` | Ausgaben-Formular | Alle |
-| `/finanzen/einnahme-einreichen` | Einnahmen-Formular | Alle |
-| `/finanzen/verwaltung` | Ticket-Liste mit Filtern | Kassenwart |
-| `/finanzen/verwaltung/kategorien` | Kategorien & Vorschläge | Kassenwart |
-| `/finanzen/verwaltung/export?type=expenses` | CSV-Export Ausgaben | Kassenwart |
-| `/finanzen/verwaltung/export?type=income` | CSV-Export Einnahmen | Kassenwart |
+| `/login` | Anmeldeseite | Öffentlich |
+| `/dashboard` | Finanzübersicht (Kennzahlen, Tortendiagramme) | Alle |
+| `/ausgabe-einreichen` | Ausgaben-Formular | Alle |
+| `/einnahme-einreichen` | Einnahmen-Formular | Alle |
+| `/liste` | Alle Buchungen mit Filtern | Alle |
+| `/budget` | Plan-/Ist-Budget je Kategorie | Alle |
+| `/kategorie-vorschlagen` | Neue Ober-/Unterkategorie vorschlagen | Alle |
+| `/verwaltung` | Ticket-Liste mit Filtern | Kassenwart |
+| `/verwaltung?categoryPending=true` | Nur Buchungen ohne gültige Kategorie | Kassenwart |
+| `/verwaltung/kategorien` | Kategorien & Vorschläge | Kassenwart |
+| `/verwaltung/export?type=expenses` | CSV-Export Ausgaben | Kassenwart |
+| `/verwaltung/export?type=income` | CSV-Export Einnahmen | Kassenwart |
 
 ---
 
@@ -298,6 +320,41 @@ npm run lint
 
 ---
 
+## Zahlungswege und Status einer Ausgabe
+
+Beim Einreichen wird gefragt, **wie** die Ausgabe bezahlt wird. Daraus ergibt
+sich, was noch zu tun ist – der Status wird nie von Hand gesetzt:
+
+| Zahlungsweg (`paymentMode`) | Bedeutung | Startstatus |
+|---|---|---|
+| `reimbursement` | Mitglied hat privat ausgelegt, Verein erstattet | `pending` |
+| `association_pay` | Rechnung liegt vor, Verein muss noch überweisen | `open_payment` |
+| `already_paid` | Wurde bereits vom Vereinskonto bezahlt | `paid` |
+
+Bei `reimbursement` ist die IBAN Pflicht. Bei `association_pay` muss bestätigt
+werden, dass die Zahlungsmodalitäten an eine im Konto bevollmächtigte Person
+weitergegeben wurden; zusätzlich kann eine Rechnung als zweites Dokument
+hochgeladen werden (getrennt vom Kassenzettel gespeichert und im Detail-Modal
+des Kassenwarts direkt sichtbar).
+
+Die vier Status:
+
+| Status | Anzeige | Nächster Schritt |
+|---|---|---|
+| `pending` | 🟡 Erstattung offen | Kassenwart markiert „Erstattet“ |
+| `open_payment` | 🧾 Zu bezahlen | Kassenwart markiert „Bezahlt“ |
+| `reimbursed` | ✅ Erstattet | – (zurücksetzbar) |
+| `paid` | 💳 Bezahlt | – (zurücksetzbar) |
+
+„Zurücksetzen“ führt zurück auf `pending` (bei `reimbursement`) bzw.
+`open_payment` (sonst).
+
+Das Feld `reimbursementNeeded` bleibt für Altdaten und den CSV-Export erhalten,
+wird aber immer aus dem Zahlungsweg abgeleitet
+(`paymentMode === "reimbursement"`).
+
+---
+
 ## Kategorien: Ober-/Unterkategorien
 
 Kategorien sind zweistufig: jede Kategorie hat entweder keine Elternkategorie
@@ -308,15 +365,51 @@ Unterkategorie, `categoryParent` = Oberkategorie), damit Auswertungen (z. B.
 die Tortendiagramme in der Übersicht) unabhängig vom späteren Zustand der
 Kategorienliste funktionieren.
 
-### Datenbank zurücksetzen und neu befüllen
+### Vorschläge aus den Formularen
 
-`prisma/seed.ts` (bzw. `prisma/seed-docker.js` für Docker-Deployments) löscht
-beim Ausführen **alle** bestehenden Kategorien und legt die aktuelle
-Ober-/Unterkategorien-Struktur neu an. Bestehende Ausgaben/Einnahmen bleiben
-davon unberührt, da sie Kategorienamen als Text speichern, keine Fremdschlüssel.
+Beide Dropdowns (Ober- und Unterkategorie) enthalten einen Eintrag
+„➕ Neue … vorschlagen“. Wird er gewählt, erscheint direkt daneben ein
+Textfeld; die Buchung wird sofort mit den vorgeschlagenen Namen gespeichert und
+als **Kategorie offen** (`categoryPending`) markiert. Der Kassenwart sieht
+solche Buchungen hervorgehoben, kann sie über „Nur ohne Kategorie“ filtern und
+löst sie auf, indem er den Vorschlag unter *Kategorien* freigibt oder die
+Buchung von Hand umkategorisiert. Wird eine neue Oberkategorie mit
+vorgeschlagen (`parentIsNew`), legt das Akzeptieren beide Ebenen an.
+
+Jeder Vorschlag zeigt in der Kassenwart-Ansicht, wie viele Buchungen bereits
+auf diesen Namen laufen. **Ablehnen räumt diese Buchungen nicht auf** – sie
+bleiben als „Kategorie offen“ stehen und müssen neu zugeordnet werden; die
+Seite verlinkt danach direkt auf die betroffene Liste.
+
+Ohne konkrete Buchung geht das auch über die Seite
+`/kategorie-vorschlagen`, die allen Rollen offensteht.
+
+### Kategorien löschen
+
+Löschen entfernt die Kategorie **wirklich** aus der Datenbank (kein
+Soft-Delete). Das ist nötig, weil `@@unique([name, type])` über die gesamte
+Tabelle gilt: eine bloß deaktivierte Zeile würde den Namen weiter blockieren
+und z. B. verhindern, dass „Technik“ als Oberkategorie angelegt wird, solange
+irgendwo noch eine gelöschte Unterkategorie „Technik“ liegt.
+
+Verweisen noch Buchungen auf die Kategorie, antwortet die API mit **409** und
+den konkreten Zahlen; erst ein zweiter Aufruf mit `?force=true` löscht. Dann
+gilt:
+
+- Unterkategorien einer Oberkategorie verschwinden mit (`onDelete: Cascade`)
+- hinterlegte `CategoryBudget`-Zeilen verschwinden ebenfalls – gewollt
+- betroffene Ausgaben/Einnahmen bleiben erhalten, werden aber auf
+  `categoryPending: true` gesetzt und müssen neu zugeordnet werden
+
+### Datenbank befüllen
+
+`prisma/seed.ts` (bzw. `prisma/seed-docker.js` für Docker-Deployments) spielt
+die Grundausstattung an Kategorien **nur bei komplett leerer Kategorien-Tabelle**
+ein. Ist schon mindestens eine Kategorie vorhanden, wird der Seed übersprungen –
+sonst kämen gelöschte Kategorien bei jedem Deploy zurück.
 
 ```bash
-# Nur Kategorien zurücksetzen und neu befüllen (lokal)
+# Grundausstattung einspielen (nur wenn noch keine Kategorie existiert)
 npm run db:seed
 
 # Komplettes Zurücksetzen der Datenbank (alle Tabellen, alle Daten!)
@@ -325,7 +418,7 @@ npx prisma migrate reset
 #   `npm run db:seed` auf (bestätigen mit "y")
 
 # Im Docker-Setup läuft die Seed-Datei bei jedem Container-Start automatisch
-# (siehe docker-start.sh) – ein manueller Reset genügt dort:
+# (siehe docker-start.sh) und überspringt sich dort ab dem zweiten Start selbst.
 docker compose exec app node prisma/seed-docker.js
 ```
 

@@ -13,9 +13,16 @@ export default function StatusBadge({ status }: { status: string }) {
       </span>
     )
   }
+  if (status === 'open_payment') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-900/50 text-purple-300 border border-purple-700">
+        🧾 Zu bezahlen
+      </span>
+    )
+  }
   return (
     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-900/50 text-amber-300 border border-amber-700">
-      🟡 Ausstehend
+      🟡 Erstattung offen
     </span>
   )
 }

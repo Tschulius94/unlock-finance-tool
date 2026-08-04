@@ -8,7 +8,15 @@ const MAX_SIZE_BYTES = 10 * 1024 * 1024 // 10 MB
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const PDF_TYPE = 'application/pdf'
 
-export type ReceiptKind = 'expenses' | 'income'
+export type ReceiptEntryType = 'expenses' | 'income'
+
+/**
+ * Which document of an entry is being stored. An expense can carry both a
+ * receipt and (for paymentMode "association_pay") separate payment
+ * information, so the kind has to be part of the file name – otherwise the
+ * second upload would overwrite the first.
+ */
+export type ReceiptDocumentKind = 'receipt' | 'payment'
 
 /** Throws ReceiptUploadError with a German message if the file is unusable. */
 export function validateReceiptFile(file: File) {
@@ -22,17 +30,25 @@ export function validateReceiptFile(file: File) {
 
 /**
  * Saves an already-validated receipt to local disk under
- * uploads/receipts/{kind}/{entryId}.{ext}, compressing images to WebP.
- * Returns the path relative to the project root (what's stored in the DB).
+ * uploads/receipts/{entryType}/{entryId}.{ext} (payment info gets a
+ * "-payment" suffix so it never collides with the receipt), compressing
+ * images to WebP. Returns the path relative to the project root (what's
+ * stored in the DB).
  */
-export async function saveReceiptFile(file: File, kind: ReceiptKind, entryId: string): Promise<string> {
+export async function saveReceiptFile(
+  file: File,
+  entryType: ReceiptEntryType,
+  entryId: string,
+  kind: ReceiptDocumentKind = 'receipt'
+): Promise<string> {
   const isPdf = file.type === PDF_TYPE
   const ext = isPdf ? 'pdf' : 'webp'
 
-  const dir = path.join(process.cwd(), 'uploads', 'receipts', kind)
+  const dir = path.join(process.cwd(), 'uploads', 'receipts', entryType)
   await fs.mkdir(dir, { recursive: true })
 
-  const relativePath = path.join('uploads', 'receipts', kind, `${entryId}.${ext}`)
+  const fileName = kind === 'payment' ? `${entryId}-payment.${ext}` : `${entryId}.${ext}`
+  const relativePath = path.join('uploads', 'receipts', entryType, fileName)
   const absolutePath = path.join(process.cwd(), relativePath)
   const buffer = Buffer.from(await file.arrayBuffer())
 

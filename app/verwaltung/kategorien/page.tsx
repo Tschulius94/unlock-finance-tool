@@ -17,13 +17,31 @@ interface Proposal {
   proposedName: string
   proposalScope: 'ober' | 'unter'
   parentCategoryName: string | null
+  parentIsNew: boolean
   categoryType: 'expense' | 'income'
   proposedBy: string
   createdAt: string
   status: string
+  /** Bookings already made on this proposed name (all categoryPending). */
+  affectedEntries: number
+}
+
+// Declining leaves those bookings stranded on a category that will never
+// exist – remember them so we can point the treasurer at the clean-up.
+interface DeclineNotice {
+  proposedName: string
+  affectedEntries: number
+  categoryType: 'expense' | 'income'
 }
 
 type CategoryType = 'expense' | 'income'
+
+// A name collision the treasurer can resolve directly: the blocking category
+// is deactivated, so offer reactivating or really deleting it.
+interface NameConflict {
+  existingId: string
+  existingIsActive: boolean
+}
 
 interface RecurringExpense {
   id: string
@@ -55,12 +73,14 @@ export default function KategorienPage() {
   const [proposals, setProposals] = useState<Proposal[]>([])
   const [recurringExpenses, setRecurringExpenses] = useState<RecurringExpense[]>([])
   const [loading, setLoading] = useState(true)
+  const [declineNotice, setDeclineNotice] = useState<DeclineNotice | null>(null)
 
   // Add Oberkategorie form
   const [newOberName, setNewOberName] = useState('')
   const [newOberType, setNewOberType] = useState<CategoryType>('expense')
   const [addingOber, setAddingOber] = useState(false)
   const [oberError, setOberError] = useState('')
+  const [oberConflict, setOberConflict] = useState<NameConflict | null>(null)
 
   // Add Unterkategorie form
   const [newUnterName, setNewUnterName] = useState('')
@@ -68,6 +88,7 @@ export default function KategorienPage() {
   const [newUnterParentId, setNewUnterParentId] = useState('')
   const [addingUnter, setAddingUnter] = useState(false)
   const [unterError, setUnterError] = useState('')
+  const [unterConflict, setUnterConflict] = useState<NameConflict | null>(null)
 
   const fetchAll = useCallback(async () => {
     const [expRes, incRes, propRes, recurringRes] = await Promise.all([
@@ -91,6 +112,7 @@ export default function KategorienPage() {
     e.preventDefault()
     setAddingOber(true)
     setOberError('')
+    setOberConflict(null)
 
     const res = await fetch(`${basePath}/api/categories`, {
       method: 'POST',
@@ -104,6 +126,9 @@ export default function KategorienPage() {
     } else {
       const data = await res.json()
       setOberError(data.error || 'Fehler beim Anlegen.')
+      if (data.existingId && data.existingIsActive === false) {
+        setOberConflict({ existingId: data.existingId, existingIsActive: data.existingIsActive })
+      }
     }
     setAddingOber(false)
   }
@@ -116,6 +141,7 @@ export default function KategorienPage() {
     }
     setAddingUnter(true)
     setUnterError('')
+    setUnterConflict(null)
 
     const res = await fetch(`${basePath}/api/categories`, {
       method: 'POST',
@@ -129,8 +155,24 @@ export default function KategorienPage() {
     } else {
       const data = await res.json()
       setUnterError(data.error || 'Fehler beim Anlegen.')
+      if (data.existingId && data.existingIsActive === false) {
+        setUnterConflict({ existingId: data.existingId, existingIsActive: data.existingIsActive })
+      }
     }
     setAddingUnter(false)
+  }
+
+  async function resolveConflict(conflict: NameConflict, how: 'reactivate' | 'delete') {
+    if (how === 'reactivate') {
+      await reactivateCategory(conflict.existingId)
+    } else {
+      await fetch(`${basePath}/api/categories/${conflict.existingId}?force=true`, { method: 'DELETE' })
+      fetchAll()
+    }
+    setOberError('')
+    setOberConflict(null)
+    setUnterError('')
+    setUnterConflict(null)
   }
 
   async function renameCategory(id: string, name: string) {
@@ -144,10 +186,28 @@ export default function KategorienPage() {
 
   async function deleteCategory(name: string, hasChildren: boolean, id: string) {
     const message = hasChildren
-      ? `"${name}" und alle ihre Unterkategorien wirklich löschen?`
-      : `"${name}" wirklich löschen?`
+      ? `„${name}“ und alle ihre Unterkategorien wirklich löschen?`
+      : `„${name}“ wirklich löschen?`
     if (!confirm(message)) return
-    await fetch(`${basePath}/api/categories/${id}`, { method: 'DELETE' })
+
+    // The API refuses with 409 as long as bookings still point at the name –
+    // ask again, this time with the concrete numbers.
+    const res = await fetch(`${basePath}/api/categories/${id}`, { method: 'DELETE' })
+
+    if (res.status === 409) {
+      const data = await res.json()
+      if (data.requiresConfirmation) {
+        const confirmed = confirm(
+          `„${data.categoryName}“ löschen?\n\n` +
+            `${data.affectedExpenses} Ausgaben und ${data.affectedIncomes} Einnahmen verweisen auf diese Kategorie.\n` +
+            'Die Buchungen bleiben erhalten, werden aber als „Kategorie offen“ markiert und müssen neu zugeordnet werden.\n' +
+            'Auch ein hinterlegtes Budget für diese Kategorie geht verloren.'
+        )
+        if (!confirmed) return
+        await fetch(`${basePath}/api/categories/${id}?force=true`, { method: 'DELETE' })
+      }
+    }
+
     fetchAll()
   }
 
@@ -170,12 +230,28 @@ export default function KategorienPage() {
     fetchAll()
   }
 
-  async function handleProposal(id: string, action: 'accept' | 'decline') {
-    await fetch(`${basePath}/api/category-proposals/${id}`, {
+  async function handleProposal(proposal: Proposal, action: 'accept' | 'decline') {
+    const res = await fetch(`${basePath}/api/category-proposals/${proposal.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action }),
     })
+
+    if (action === 'decline' && res.ok) {
+      const data = await res.json()
+      setDeclineNotice(
+        data.affectedEntries > 0
+          ? {
+              proposedName: proposal.proposedName,
+              affectedEntries: data.affectedEntries,
+              categoryType: proposal.categoryType,
+            }
+          : null
+      )
+    } else {
+      setDeclineNotice(null)
+    }
+
     fetchAll()
   }
 
@@ -223,6 +299,35 @@ export default function KategorienPage() {
           </section>
         )}
 
+        {/* Left-over bookings from a declined proposal */}
+        {declineNotice && (
+          <div className="bg-amber-900/20 border border-amber-700/50 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+            <p className="text-sm text-amber-300 flex-1">
+              „{declineNotice.proposedName}“ abgelehnt. {declineNotice.affectedEntries}{' '}
+              {declineNotice.categoryType === 'expense' ? 'Ausgabe' : 'Einnahme'}
+              {declineNotice.affectedEntries !== 1 ? 'n' : ''} warte
+              {declineNotice.affectedEntries !== 1 ? 'n' : 't'} weiter auf eine gültige Kategorie
+              und {declineNotice.affectedEntries !== 1 ? 'müssen' : 'muss'} neu zugeordnet werden.
+            </p>
+            <div className="flex gap-2 shrink-0">
+              {declineNotice.categoryType === 'expense' && (
+                <Link
+                  href="/verwaltung?categoryPending=true"
+                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-gray-950 font-medium rounded-lg text-xs transition-colors"
+                >
+                  Buchungen zuordnen →
+                </Link>
+              )}
+              <button
+                onClick={() => setDeclineNotice(null)}
+                className="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-lg text-xs transition-colors"
+              >
+                Ausblenden
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Category Proposals */}
         {proposals.length > 0 && (
           <section className="bg-amber-900/20 border border-amber-700/50 rounded-2xl p-5">
@@ -248,19 +353,34 @@ export default function KategorienPage() {
                     </div>
                     {p.proposalScope === 'unter' && (
                       <div className="text-xs text-gray-500 mt-0.5">
-                        Unter Oberkategorie: {p.parentCategoryName || '–'}
+                        {p.parentIsNew ? (
+                          <>
+                            Neue Oberkategorie: {p.parentCategoryName || '–'}
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-900/50 text-amber-300 border border-amber-700">
+                              neu
+                            </span>
+                          </>
+                        ) : (
+                          <>Unter Oberkategorie: {p.parentCategoryName || '–'}</>
+                        )}
+                      </div>
+                    )}
+                    {p.affectedEntries > 0 && (
+                      <div className="text-xs text-amber-400/80 mt-0.5">
+                        {p.affectedEntries} {p.categoryType === 'expense' ? 'Ausgabe' : 'Einnahme'}
+                        {p.affectedEntries !== 1 ? 'n' : ''} bereits auf diesen Namen gebucht
                       </div>
                     )}
                   </div>
                   <div className="flex gap-2 shrink-0">
                     <button
-                      onClick={() => handleProposal(p.id, 'accept')}
+                      onClick={() => handleProposal(p, 'accept')}
                       className="px-3 py-1.5 bg-green-700/50 hover:bg-green-600/60 text-green-300 rounded-lg text-xs transition-colors"
                     >
                       ✓ Akzeptieren
                     </button>
                     <button
-                      onClick={() => handleProposal(p.id, 'decline')}
+                      onClick={() => handleProposal(p, 'decline')}
                       className="px-3 py-1.5 bg-red-900/40 hover:bg-red-800/50 text-red-400 rounded-lg text-xs transition-colors"
                     >
                       ✗ Ablehnen
@@ -301,6 +421,7 @@ export default function KategorienPage() {
             </button>
           </form>
           {oberError && <p className="text-red-400 text-sm mt-2">{oberError}</p>}
+          {oberConflict && <ConflictActions conflict={oberConflict} onResolve={resolveConflict} />}
         </section>
 
         {/* Add New Unterkategorie */}
@@ -346,6 +467,7 @@ export default function KategorienPage() {
             </button>
           </form>
           {unterError && <p className="text-red-400 text-sm mt-2">{unterError}</p>}
+          {unterConflict && <ConflictActions conflict={unterConflict} onResolve={resolveConflict} />}
         </section>
 
         {/* Expense Categories */}
@@ -372,6 +494,33 @@ export default function KategorienPage() {
           />
         </section>
       </div>
+    </div>
+  )
+}
+
+function ConflictActions({
+  conflict,
+  onResolve,
+}: {
+  conflict: NameConflict
+  onResolve: (conflict: NameConflict, how: 'reactivate' | 'delete') => void
+}) {
+  return (
+    <div className="flex gap-2 mt-2">
+      <button
+        type="button"
+        onClick={() => onResolve(conflict, 'reactivate')}
+        className="text-xs px-3 py-1.5 rounded-lg bg-green-900/30 hover:bg-green-700/40 text-green-400 transition-colors"
+      >
+        Reaktivieren
+      </button>
+      <button
+        type="button"
+        onClick={() => onResolve(conflict, 'delete')}
+        className="text-xs px-3 py-1.5 rounded-lg bg-red-900/40 hover:bg-red-800/50 text-red-400 transition-colors"
+      >
+        Endgültig löschen
+      </button>
     </div>
   )
 }

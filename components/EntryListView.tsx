@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import StatusBadge from './StatusBadge'
+import { CategoryPendingBadge } from './TicketList'
 
 interface ExpenseEntry {
   id: string
@@ -13,6 +14,7 @@ interface ExpenseEntry {
   purchasedBy: string
   paidTo: string
   status: string
+  categoryPending: boolean
   receiptPath: string | null
 }
 
@@ -24,8 +26,13 @@ interface IncomeEntry {
   incomeDate: string
   amountEur: number
   receivedFrom: string
+  categoryPending: boolean
   receiptPath: string | null
 }
+
+// Rows whose category is still awaiting approval get a marker so they don't
+// silently blend into the list.
+const pendingRowClass = 'bg-amber-900/10 border-l-2 border-l-amber-500'
 
 interface Category {
   id: string
@@ -125,7 +132,8 @@ export default function EntryListView() {
           {tab === 'expenses' && (
             <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className={inputClass}>
               <option value="all">Alle Status</option>
-              <option value="pending">Ausstehend</option>
+              <option value="pending">Erstattung offen</option>
+              <option value="open_payment">Zu bezahlen</option>
               <option value="reimbursed">Erstattet</option>
               <option value="paid">Bezahlt</option>
             </select>
@@ -172,10 +180,13 @@ export default function EntryListView() {
                 </thead>
                 <tbody>
                   {expenses.map((e) => (
-                    <tr key={e.id} className="border-b border-gray-800/50">
+                    <tr key={e.id} className={`border-b border-gray-800/50 ${e.categoryPending ? pendingRowClass : ''}`}>
                       <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{formatDate(e.purchaseDate)}</td>
                       <td className="px-4 py-3 text-gray-200 max-w-48 truncate">{e.itemDescription}</td>
-                      <td className="px-4 py-3 text-gray-400 whitespace-nowrap">{e.categoryParent} → {e.category}</td>
+                      <td className="px-4 py-3 text-gray-400 whitespace-nowrap">
+                        {e.categoryParent} → {e.category}
+                        {e.categoryPending && <CategoryPendingBadge />}
+                      </td>
                       <td className="px-4 py-3 text-right font-mono font-medium text-white whitespace-nowrap">{formatEur(e.amountEur)}</td>
                       <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{e.purchasedBy}</td>
                       <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{e.paidTo}</td>
@@ -218,10 +229,13 @@ export default function EntryListView() {
               </thead>
               <tbody>
                 {incomes.map((i) => (
-                  <tr key={i.id} className="border-b border-gray-800/50">
+                  <tr key={i.id} className={`border-b border-gray-800/50 ${i.categoryPending ? pendingRowClass : ''}`}>
                     <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{formatDate(i.incomeDate)}</td>
                     <td className="px-4 py-3 text-gray-200 max-w-48 truncate">{i.description}</td>
-                    <td className="px-4 py-3 text-gray-400 whitespace-nowrap">{i.categoryParent} → {i.category}</td>
+                    <td className="px-4 py-3 text-gray-400 whitespace-nowrap">
+                      {i.categoryParent} → {i.category}
+                      {i.categoryPending && <CategoryPendingBadge />}
+                    </td>
                     <td className="px-4 py-3 text-right font-mono font-medium text-green-400 whitespace-nowrap">{formatEur(i.amountEur)}</td>
                     <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{i.receivedFrom}</td>
                     <td className="px-4 py-3">

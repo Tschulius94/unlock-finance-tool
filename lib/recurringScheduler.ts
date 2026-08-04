@@ -1,5 +1,6 @@
 import cron from 'node-cron'
 import { prisma } from './db'
+import { initialStatusFor } from './paymentModes'
 
 const MAX_OCCURRENCES_PER_TEMPLATE = 500
 
@@ -55,13 +56,14 @@ export async function runRecurringCheck() {
             paidTo: template.paidTo,
             purchaseDate: occurrence,
             amountEur: template.amountEur,
-            reimbursementNeeded: template.reimbursementNeeded,
+            reimbursementNeeded: template.paymentMode === 'reimbursement',
+            paymentMode: template.paymentMode,
             iban: template.iban,
             purchasedBy: template.purchasedBy,
             comment: template.comment,
             festivalYear,
             recurringExpenseId: template.id,
-            status: template.reimbursementNeeded ? 'pending' : 'paid',
+            status: initialStatusFor(template.paymentMode),
           },
         })
       }

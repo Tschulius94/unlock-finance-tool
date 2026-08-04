@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/session'
+import { PAYMENT_MODE_LABELS } from '@/lib/paymentModes'
 
 function escapeCsv(value: unknown): string {
   if (value === null || value === undefined) return ''
@@ -41,13 +42,16 @@ export async function GET(request: NextRequest) {
 
     const headers = [
       'ID', 'Erstellt am', 'Gekauft von', 'Beschreibung', 'Kategorie',
-      'Kaufdatum', 'Betrag (EUR)', 'Erstattung notwendig', 'IBAN',
-      'Status', 'Erstattet am', 'Kommentar', 'Kassennotiz', 'Festivaljahr',
+      'Kaufdatum', 'Betrag (EUR)', 'Erstattung notwendig', 'Zahlungsweg', 'IBAN',
+      'Status', 'Erstattet am', 'Kategorie offen', 'Kommentar', 'Kassennotiz', 'Festivaljahr',
     ]
     let csv = BOM + headers.join(';') + '\n'
 
+    // Same wording as the UI badges – with two open states, a bare
+    // "Ausstehend" no longer says which one it is.
     const statusLabels: Record<string, string> = {
-      pending: 'Ausstehend',
+      pending: 'Erstattung offen',
+      open_payment: 'Zu bezahlen',
       reimbursed: 'Erstattet',
       paid: 'Bezahlt',
     }
@@ -62,9 +66,11 @@ export async function GET(request: NextRequest) {
         formatDate(e.purchaseDate),
         formatAmount(e.amountEur),
         e.reimbursementNeeded ? 'Ja' : 'Nein',
+        PAYMENT_MODE_LABELS[e.paymentMode] || e.paymentMode,
         e.iban,
         statusLabels[e.status] || e.status,
         formatDate(e.reimbursedAt),
+        e.categoryPending ? 'Ja' : 'Nein',
         e.comment,
         e.treasurerNote,
         e.festivalYear,
@@ -88,7 +94,7 @@ export async function GET(request: NextRequest) {
 
     const headers = [
       'ID', 'Erstellt am', 'Beschreibung', 'Kategorie',
-      'Datum', 'Betrag (EUR)', 'Kommentar', 'Festivaljahr',
+      'Datum', 'Betrag (EUR)', 'Kategorie offen', 'Kommentar', 'Festivaljahr',
     ]
     let csv = BOM + headers.join(';') + '\n'
 
@@ -100,6 +106,7 @@ export async function GET(request: NextRequest) {
         i.category,
         formatDate(i.incomeDate),
         formatAmount(i.amountEur),
+        i.categoryPending ? 'Ja' : 'Nein',
         i.comment,
         i.festivalYear,
       ].map(escapeCsv)

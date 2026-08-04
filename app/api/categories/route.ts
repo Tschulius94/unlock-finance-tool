@@ -55,6 +55,35 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // The (name, type) unique key spans the whole table, so a name taken by an
+  // Unter-category elsewhere blocks it everywhere. Say exactly where it is
+  // instead of a bare "already exists".
+  const existing = await prisma.category.findUnique({
+    where: { name_type: { name: name.trim(), type } },
+    include: { parent: true },
+  })
+
+  if (existing) {
+    const where = existing.parent
+      ? `als Unterkategorie von „${existing.parent.name}“`
+      : 'als Oberkategorie'
+    const error = existing.isActive
+      ? `„${existing.name}“ existiert bereits ${where}.`
+      : `„${existing.name}“ existiert bereits als deaktivierte ${
+          existing.parent ? `Unterkategorie von „${existing.parent.name}“` : 'Oberkategorie'
+        }. Du kannst sie reaktivieren oder endgültig löschen.`
+
+    return NextResponse.json(
+      {
+        error,
+        existingId: existing.id,
+        existingIsActive: existing.isActive,
+        existingParentName: existing.parent?.name ?? null,
+      },
+      { status: 409 }
+    )
+  }
+
   try {
     const category = await prisma.category.create({
       data: { name: name.trim(), type, parentId: parentId || null },

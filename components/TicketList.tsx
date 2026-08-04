@@ -7,11 +7,18 @@ interface Expense {
   id: string
   createdAt: string
   purchasedBy: string
+  paidTo: string
   itemDescription: string
   category: string
+  categoryParent: string
   purchaseDate: string
   amountEur: number
   reimbursementNeeded: boolean
+  paymentMode: string
+  paymentAuthorizedConfirmed: boolean
+  categoryPending: boolean
+  receiptPath?: string | null
+  paymentInfoPath?: string | null
   iban?: string | null
   comment?: string | null
   status: string
@@ -25,6 +32,12 @@ interface Category {
   parentId: string | null
 }
 
+const PAYMENT_MODE_LABEL: Record<string, string> = {
+  reimbursement: 'Auslage – Erstattung an das Mitglied',
+  association_pay: 'Rechnung – vom Unlock-Konto zu bezahlen',
+  already_paid: 'Bereits vom Unlock-Konto bezahlt',
+}
+
 function formatEur(amount: number | string) {
   return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(amount))
 }
@@ -36,13 +49,15 @@ function formatDate(dateStr: string | null | undefined) {
 
 interface TicketListProps {
   initialStatus?: string
+  initialCategoryPending?: boolean
 }
 
-export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
+export default function TicketList({ initialStatus = 'all', initialCategoryPending = false }: TicketListProps) {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [categories, setCategories] = useState<Category[]>([])
+  const [pendingCategoryCount, setPendingCategoryCount] = useState(0)
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<Expense | null>(null)
   const [editMode, setEditMode] = useState(false)
@@ -55,6 +70,7 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
   const [filterPerson, setFilterPerson] = useState('')
   const [filterDateFrom, setFilterDateFrom] = useState('')
   const [filterDateTo, setFilterDateTo] = useState('')
+  const [filterCategoryPending, setFilterCategoryPending] = useState(initialCategoryPending)
 
   const fetchExpenses = useCallback(async () => {
     const params = new URLSearchParams()
@@ -63,13 +79,21 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
     if (filterPerson) params.set('person', filterPerson)
     if (filterDateFrom) params.set('dateFrom', filterDateFrom)
     if (filterDateTo) params.set('dateTo', filterDateTo)
+    if (filterCategoryPending) params.set('categoryPending', 'true')
 
     const res = await fetch(`${basePath}/api/expenses?${params}`)
     if (res.ok) {
       setExpenses(await res.json())
     }
     setLoading(false)
-  }, [basePath, filterStatus, filterCategory, filterPerson, filterDateFrom, filterDateTo])
+  }, [basePath, filterStatus, filterCategory, filterPerson, filterDateFrom, filterDateTo, filterCategoryPending])
+
+  // Counted separately from the list so the shortcut chip always shows the
+  // total, not just what survives the currently active filters.
+  const fetchPendingCategoryCount = useCallback(async () => {
+    const res = await fetch(`${basePath}/api/expenses?categoryPending=true`)
+    if (res.ok) setPendingCategoryCount(((await res.json()) as Expense[]).length)
+  }, [basePath])
 
   useEffect(() => {
     fetch(`${basePath}/api/categories?type=expense&includeInactive=true`)
@@ -82,6 +106,13 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
     setLoading(true)
     fetchExpenses()
   }, [fetchExpenses])
+
+  useEffect(() => { fetchPendingCategoryCount() }, [fetchPendingCategoryCount])
+
+  function refresh() {
+    fetchExpenses()
+    fetchPendingCategoryCount()
+  }
 
   function openDetail(expense: Expense) {
     setSelected(expense)
@@ -107,42 +138,33 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
       const updated = await res.json()
       setSelected(updated)
       setEditMode(false)
-      fetchExpenses()
+      refresh()
     }
     setSaving(false)
   }
 
-  async function markReimbursed(id: string) {
+  async function patchStatus(id: string, body: Record<string, boolean>) {
     const res = await fetch(`${basePath}/api/expenses/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ markReimbursed: true }),
+      body: JSON.stringify(body),
     })
     if (res.ok) {
       const updated = await res.json()
       if (selected?.id === id) setSelected(updated)
-      fetchExpenses()
+      refresh()
     }
   }
 
-  async function markPending(id: string) {
-    const res = await fetch(`${basePath}/api/expenses/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'pending' }),
-    })
-    if (res.ok) {
-      const updated = await res.json()
-      if (selected?.id === id) setSelected(updated)
-      fetchExpenses()
-    }
-  }
+  const markReimbursed = (id: string) => patchStatus(id, { markReimbursed: true })
+  const markPaid = (id: string) => patchStatus(id, { markPaid: true })
+  const resetStatus = (id: string) => patchStatus(id, { reset: true })
 
   async function deleteExpense(id: string) {
     if (!confirm('Ausgabe wirklich löschen?')) return
     await fetch(`${basePath}/api/expenses/${id}`, { method: 'DELETE' })
     setSelected(null)
-    fetchExpenses()
+    refresh()
   }
 
   const inputClass =
@@ -160,7 +182,8 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
             className={inputClass}
           >
             <option value="all">Alle</option>
-            <option value="pending">Ausstehend</option>
+            <option value="pending">Erstattung offen</option>
+            <option value="open_payment">Zu bezahlen</option>
             <option value="reimbursed">Erstattet</option>
             <option value="paid">Bezahlt</option>
           </select>
@@ -195,6 +218,28 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
             onChange={(e) => setFilterDateTo(e.target.value)}
             className={inputClass}
           />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setFilterCategoryPending((v) => !v)}
+            className={`px-3 py-1.5 rounded-lg text-xs border transition-colors ${
+              filterCategoryPending
+                ? 'bg-amber-500 border-amber-500 text-gray-950 font-medium'
+                : 'bg-gray-800 border-gray-700 text-gray-300 hover:border-gray-600'
+            }`}
+          >
+            Nur ohne Kategorie
+          </button>
+          {pendingCategoryCount > 0 && !filterCategoryPending && (
+            <button
+              type="button"
+              onClick={() => setFilterCategoryPending(true)}
+              className="text-xs text-amber-400 hover:text-amber-300 transition-colors"
+            >
+              ⚠️ {pendingCategoryCount} ohne Kategorie
+            </button>
+          )}
         </div>
       </div>
 
@@ -233,7 +278,9 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
                 {expenses.map((expense) => (
                   <tr
                     key={expense.id}
-                    className="border-b border-gray-800/50 hover:bg-gray-800/30 cursor-pointer transition-colors"
+                    className={`border-b border-gray-800/50 hover:bg-gray-800/30 cursor-pointer transition-colors ${
+                      expense.categoryPending ? 'bg-amber-900/10 border-l-2 border-l-amber-500' : ''
+                    }`}
                     onClick={() => openDetail(expense)}
                   >
                     <td className="px-4 py-3 text-gray-300 whitespace-nowrap">
@@ -241,7 +288,10 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
                     </td>
                     <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{expense.purchasedBy}</td>
                     <td className="px-4 py-3 text-gray-200 max-w-48 truncate">{expense.itemDescription}</td>
-                    <td className="px-4 py-3 text-gray-400 max-w-32 truncate">{expense.category}</td>
+                    <td className="px-4 py-3 text-gray-400 whitespace-nowrap">
+                      <span className="inline-block max-w-32 truncate align-middle">{expense.category}</span>
+                      {expense.categoryPending && <CategoryPendingBadge />}
+                    </td>
                     <td className="px-4 py-3 text-right font-mono font-medium text-white whitespace-nowrap">
                       {formatEur(expense.amountEur)}
                     </td>
@@ -258,9 +308,17 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
                             Erstattet
                           </button>
                         )}
-                        {expense.status === 'reimbursed' && (
+                        {expense.status === 'open_payment' && (
                           <button
-                            onClick={() => markPending(expense.id)}
+                            onClick={() => markPaid(expense.id)}
+                            className="px-2 py-1 bg-purple-800/50 hover:bg-purple-700/60 text-purple-300 rounded-lg text-xs transition-colors"
+                          >
+                            Bezahlt
+                          </button>
+                        )}
+                        {(expense.status === 'reimbursed' || expense.status === 'paid') && (
+                          <button
+                            onClick={() => resetStatus(expense.id)}
                             className="px-2 py-1 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg text-xs transition-colors"
                           >
                             Zurücksetzen
@@ -310,17 +368,37 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
 
             {/* Modal Body */}
             <div className="p-5 space-y-4">
+              {selected.categoryPending && (
+                <p className="p-3 bg-amber-900/20 border border-amber-700/50 rounded-xl text-xs text-amber-300">
+                  Diese Buchung wartet noch auf eine gültige Kategorie. Weise sie über Bearbeiten zu oder
+                  gib den Vorschlag unter Kategorien frei.
+                </p>
+              )}
               {!editMode ? (
                 <>
                   <DetailRow label="Beschreibung" value={selected.itemDescription} />
-                  <DetailRow label="Kategorie" value={selected.category} />
+                  <DetailRow label="Kategorie" value={`${selected.categoryParent} → ${selected.category}`} />
                   <DetailRow label="Person" value={selected.purchasedBy} />
+                  <DetailRow label="Gezahlt an" value={selected.paidTo} />
                   <DetailRow label="Kaufdatum" value={formatDate(selected.purchaseDate)} />
                   <DetailRow label="Betrag" value={formatEur(selected.amountEur)} highlight />
                   <DetailRow
-                    label="Erstattung"
-                    value={selected.reimbursementNeeded ? `IBAN: ${selected.iban || '–'}` : 'Nicht notwendig'}
+                    label="Zahlungsweg"
+                    value={PAYMENT_MODE_LABEL[selected.paymentMode] || selected.paymentMode}
                   />
+                  {selected.paymentMode === 'reimbursement' && (
+                    <DetailRow label="IBAN" value={selected.iban || '–'} />
+                  )}
+                  {selected.paymentMode === 'association_pay' && (
+                    <DetailRow
+                      label="Bestätigung"
+                      value={
+                        selected.paymentAuthorizedConfirmed
+                          ? '✓ Zahlungsmodalitäten weitergegeben'
+                          : '– fehlt'
+                      }
+                    />
+                  )}
                   {selected.comment && <DetailRow label="Kommentar" value={selected.comment} />}
                   {selected.treasurerNote && (
                     <DetailRow label="Kassennotiz" value={selected.treasurerNote} highlight />
@@ -349,6 +427,7 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
                       onChange={(e) => setEditForm({ ...editForm, category: e.target.value })}
                       className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white text-sm"
                     >
+                      <option value="">Bitte auswählen …</option>
                       {categories.map((c) => (
                         <option key={c.id} value={c.name}>{c.name}</option>
                       ))}
@@ -380,6 +459,25 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
                   />
                 </>
               )}
+
+              {/* Documents – visible while viewing and while editing */}
+              {selected.receiptPath && (
+                <DocumentPreview
+                  url={`${basePath}/api/receipts/expenses/${selected.id}`}
+                  label="Kassenzettel"
+                  sourcePath={selected.receiptPath}
+                />
+              )}
+              {selected.paymentInfoPath && (
+                <DocumentPreview
+                  url={`${basePath}/api/receipts/expenses/${selected.id}?doc=payment`}
+                  label="Zahlungsinformationen"
+                  sourcePath={selected.paymentInfoPath}
+                />
+              )}
+              {!selected.receiptPath && (
+                <p className="text-xs text-gray-500">Kein Beleg hochgeladen.</p>
+              )}
             </div>
 
             {/* Modal Actions */}
@@ -400,12 +498,20 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
                       Als erstattet markieren
                     </button>
                   )}
-                  {selected.status === 'reimbursed' && (
+                  {selected.status === 'open_payment' && (
                     <button
-                      onClick={() => markPending(selected.id)}
+                      onClick={() => markPaid(selected.id)}
+                      className="px-4 py-2 bg-purple-700 hover:bg-purple-600 text-white rounded-xl text-sm transition-colors"
+                    >
+                      Als bezahlt markieren
+                    </button>
+                  )}
+                  {(selected.status === 'reimbursed' || selected.status === 'paid') && (
+                    <button
+                      onClick={() => resetStatus(selected.id)}
                       className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-xl text-sm transition-colors"
                     >
-                      Auf ausstehend zurücksetzen
+                      Zurücksetzen
                     </button>
                   )}
                   <button
@@ -436,6 +542,54 @@ export default function TicketList({ initialStatus = 'all' }: TicketListProps) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+export function CategoryPendingBadge() {
+  return (
+    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-900/50 text-amber-300 border border-amber-700">
+      Kategorie offen
+    </span>
+  )
+}
+
+/**
+ * Renders an uploaded document inline. PDFs can't be shown in an <img>, so
+ * they (and any image that fails to load) fall back to a link that opens the
+ * file in a new tab. The file type comes from the stored path's extension –
+ * the API route itself has no extension in its URL.
+ */
+function DocumentPreview({ url, label, sourcePath }: { url: string; label: string; sourcePath?: string | null }) {
+  const [imageFailed, setImageFailed] = useState(false)
+  const isPdf = (sourcePath || url).toLowerCase().split('?')[0].endsWith('.pdf')
+
+  useEffect(() => { setImageFailed(false) }, [url])
+
+  if (isPdf || imageFailed) {
+    return (
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-2 px-3 py-2 bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-xl text-sm text-gray-200 transition-colors"
+      >
+        📄 {label} öffnen ↗
+      </a>
+    )
+  }
+
+  return (
+    <div className="space-y-1">
+      <p className="text-xs text-gray-400">{label}</p>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={url}
+        alt={label}
+        onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
+        onError={() => setImageFailed(true)}
+        className="max-h-64 w-full object-contain rounded-xl border border-gray-700 bg-gray-950 cursor-zoom-in"
+      />
     </div>
   )
 }

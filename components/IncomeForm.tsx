@@ -1,13 +1,18 @@
 'use client'
 
-import { useState, useEffect, useMemo, useRef } from 'react'
-
-interface CategoryNode {
-  id: string
-  name: string
-  type: string
-  children: { id: string; name: string; type: string }[]
-}
+import { useState, useEffect, useRef } from 'react'
+import CategoryPicker, {
+  CategoryNode,
+  CategorySelection,
+  CategorySelectionErrors,
+  emptyCategorySelection,
+  hasCategoryErrors,
+  isAnythingProposed,
+  isParentNew,
+  resolvedCategoryName,
+  resolvedParentName,
+  validateCategorySelection,
+} from './CategoryPicker'
 
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024
 const RECEIPT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp'
@@ -22,15 +27,11 @@ export default function IncomeForm() {
   const [error, setError] = useState('')
   const [receiptFile, setReceiptFile] = useState<File | null>(null)
   const [receiptError, setReceiptError] = useState('')
+  const [categorySelection, setCategorySelection] = useState<CategorySelection>(emptyCategorySelection)
+  const [categoryErrors, setCategoryErrors] = useState<CategorySelectionErrors>({})
 
   const [form, setForm] = useState({
     description: '',
-    categoryParent: '',
-    category: '',
-    categoryProposal: '',
-    categoryProposalScope: 'ober' as 'ober' | 'unter',
-    categoryProposalParent: '',
-    categoryProposalBy: '',
     receivedFrom: '',
     incomeDate: new Date().toISOString().split('T')[0],
     amountEur: '',
@@ -44,33 +45,25 @@ export default function IncomeForm() {
       .catch(() => setError('Kategorien konnten nicht geladen werden.'))
   }, [basePath])
 
-  const unterOptions = useMemo(
-    () => obers.find((o) => o.name === form.categoryParent)?.children ?? [],
-    [obers, form.categoryParent]
-  )
-
   function set(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }))
   }
 
-  function setOberkategorie(value: string) {
-    setForm((prev) => ({ ...prev, categoryParent: value, category: '' }))
+  function updateCategory(next: CategorySelection) {
+    setCategorySelection(next)
+    if (hasCategoryErrors(categoryErrors)) setCategoryErrors(validateCategorySelection(next))
   }
 
   function resetForm() {
     setForm({
       description: '',
-      categoryParent: '',
-      category: '',
-      categoryProposal: '',
-      categoryProposalScope: 'ober',
-      categoryProposalParent: '',
-      categoryProposalBy: '',
       receivedFrom: '',
       incomeDate: new Date().toISOString().split('T')[0],
       amountEur: '',
       comment: '',
     })
+    setCategorySelection(emptyCategorySelection)
+    setCategoryErrors({})
     setReceiptFile(null)
     setReceiptError('')
     if (fileInputRef.current) fileInputRef.current.value = ''
@@ -94,20 +87,28 @@ export default function IncomeForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+
+    const nextCategoryErrors = validateCategorySelection(categorySelection)
+    setCategoryErrors(nextCategoryErrors)
+    if (hasCategoryErrors(nextCategoryErrors)) return
+
     setLoading(true)
     setError('')
 
+    const parentName = resolvedParentName(categorySelection)
+    const categoryName = resolvedCategoryName(categorySelection)
+    const proposed = isAnythingProposed(categorySelection)
+
     const fd = new FormData()
     fd.append('description', form.description)
-    fd.append('category', form.category)
-    fd.append('categoryParent', form.categoryParent)
-    if (form.categoryProposal.trim()) {
-      fd.append('categoryProposal', form.categoryProposal.trim())
-      fd.append('categoryProposalScope', form.categoryProposalScope)
-      if (form.categoryProposalScope === 'unter') {
-        fd.append('categoryProposalParent', form.categoryProposalParent)
-      }
-      if (form.categoryProposalBy.trim()) fd.append('categoryProposalBy', form.categoryProposalBy.trim())
+    fd.append('category', categoryName)
+    fd.append('categoryParent', parentName)
+    fd.append('categoryPending', String(proposed))
+    if (proposed) {
+      fd.append('categoryProposal', categoryName)
+      fd.append('categoryProposalScope', 'unter')
+      fd.append('categoryProposalParent', parentName)
+      fd.append('categoryProposalParentIsNew', String(isParentNew(categorySelection)))
     }
     fd.append('receivedFrom', form.receivedFrom)
     fd.append('incomeDate', form.incomeDate)
@@ -166,118 +167,15 @@ export default function IncomeForm() {
         />
       </div>
 
-      {/* Category: Ober + Unter */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label className={labelClass}>Oberkategorie *</label>
-          <select
-            value={form.categoryParent}
-            onChange={(e) => setOberkategorie(e.target.value)}
-            required
-            className={inputClass}
-          >
-            <option value="">Bitte auswählen …</option>
-            {obers.map((o) => (
-              <option key={o.id} value={o.name}>
-                {o.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className={labelClass}>Unterkategorie *</label>
-          <select
-            value={form.category}
-            onChange={(e) => set('category', e.target.value)}
-            required
-            disabled={!form.categoryParent}
-            className={inputClass}
-          >
-            <option value="">Bitte auswählen …</option>
-            {unterOptions.map((c) => (
-              <option key={c.id} value={c.name}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Category Proposal */}
-      <div className="space-y-3 p-4 bg-gray-800/50 rounded-xl border border-gray-800">
-        <div>
-          <label className={labelClass}>Neue Kategorie vorschlagen (optional)</label>
-          <input
-            type="text"
-            value={form.categoryProposal}
-            onChange={(e) => set('categoryProposal', e.target.value)}
-            placeholder="Name der gewünschten neuen Kategorie"
-            className={inputClass}
-          />
-        </div>
-        {form.categoryProposal.trim() && (
-          <>
-            <div>
-              <label className={labelClass}>Art des Vorschlags</label>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => set('categoryProposalScope', 'ober')}
-                  className={`p-2.5 rounded-xl border-2 transition-all text-sm font-medium ${
-                    form.categoryProposalScope === 'ober'
-                      ? 'border-amber-500 bg-amber-500/10 text-amber-400'
-                      : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-600'
-                  }`}
-                >
-                  Neue Oberkategorie
-                </button>
-                <button
-                  type="button"
-                  onClick={() => set('categoryProposalScope', 'unter')}
-                  className={`p-2.5 rounded-xl border-2 transition-all text-sm font-medium ${
-                    form.categoryProposalScope === 'unter'
-                      ? 'border-amber-500 bg-amber-500/10 text-amber-400'
-                      : 'border-gray-700 bg-gray-800 text-gray-300 hover:border-gray-600'
-                  }`}
-                >
-                  Neue Unterkategorie
-                </button>
-              </div>
-            </div>
-            {form.categoryProposalScope === 'unter' && (
-              <div>
-                <label className={labelClass}>Unter welche Oberkategorie einordnen? *</label>
-                <select
-                  value={form.categoryProposalParent}
-                  onChange={(e) => set('categoryProposalParent', e.target.value)}
-                  required
-                  className={inputClass}
-                >
-                  <option value="">Bitte auswählen …</option>
-                  {obers.map((o) => (
-                    <option key={o.id} value={o.name}>
-                      {o.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div>
-              <label className={labelClass}>Dein Name (für Rückfragen)</label>
-              <input
-                type="text"
-                value={form.categoryProposalBy}
-                onChange={(e) => set('categoryProposalBy', e.target.value)}
-                placeholder="Dein Name"
-                className={inputClass}
-              />
-            </div>
-          </>
-        )}
-        <p className="text-xs text-gray-500">
-          Vorschläge werden dem Kassenwart zur Prüfung angezeigt.
-        </p>
-      </div>
+      {/* Category: Ober + Unter, proposals included */}
+      <CategoryPicker
+        obers={obers}
+        value={categorySelection}
+        onChange={updateCategory}
+        errors={categoryErrors}
+        inputClass={inputClass}
+        labelClass={labelClass}
+      />
 
       {/* Received From */}
       <div>

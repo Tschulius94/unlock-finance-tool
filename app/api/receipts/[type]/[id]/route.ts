@@ -16,15 +16,27 @@ export async function GET(
     return NextResponse.json({ error: 'Ungültiger Typ' }, { status: 400 })
   }
 
-  const entry = type === 'expenses'
-    ? await prisma.expense.findUnique({ where: { id }, select: { receiptPath: true } })
-    : await prisma.income.findUnique({ where: { id }, select: { receiptPath: true } })
+  // ?doc=payment serves the separate payment information of an expense;
+  // anything else (the default) serves the receipt.
+  const wantsPayment = new URL(request.url).searchParams.get('doc') === 'payment'
 
-  if (!entry?.receiptPath) {
+  let storedPath: string | null = null
+  if (type === 'expenses') {
+    const expense = await prisma.expense.findUnique({
+      where: { id },
+      select: { receiptPath: true, paymentInfoPath: true },
+    })
+    storedPath = (wantsPayment ? expense?.paymentInfoPath : expense?.receiptPath) ?? null
+  } else if (!wantsPayment) {
+    const income = await prisma.income.findUnique({ where: { id }, select: { receiptPath: true } })
+    storedPath = income?.receiptPath ?? null
+  }
+
+  if (!storedPath) {
     return NextResponse.json({ error: 'Kein Beleg vorhanden' }, { status: 404 })
   }
 
-  const absolutePath = path.join(process.cwd(), entry.receiptPath)
+  const absolutePath = path.join(process.cwd(), storedPath)
   let buffer: Buffer
   try {
     buffer = await fs.readFile(absolutePath)
@@ -34,11 +46,12 @@ export async function GET(
 
   const ext = path.extname(absolutePath).slice(1)
   const contentType = ext === 'pdf' ? 'application/pdf' : 'image/webp'
+  const downloadName = wantsPayment ? `zahlungsinfo-${id}` : `beleg-${id}`
 
   return new NextResponse(new Uint8Array(buffer), {
     headers: {
       'Content-Type': contentType,
-      'Content-Disposition': `inline; filename="beleg-${id}.${ext}"`,
+      'Content-Disposition': `inline; filename="${downloadName}.${ext}"`,
       'Cache-Control': 'private, max-age=3600',
     },
   })

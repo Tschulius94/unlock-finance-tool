@@ -25,20 +25,37 @@ export async function PATCH(
   }
 
   const body = await request.json()
-  const { markReimbursed, ...updateFields } = body
+  const { markReimbursed, markPaid, reset, ...updateFields } = body
+
+  const current = await prisma.expense.findUnique({ where: { id: params.id } })
+  if (!current) return NextResponse.json({ error: 'Nicht gefunden' }, { status: 404 })
 
   const data: Record<string, unknown> = {}
 
   if (updateFields.itemDescription !== undefined) data.itemDescription = updateFields.itemDescription
-  if (updateFields.category !== undefined) {
+
+  // An empty category would strip the entry of its booking info – ignore it.
+  if (updateFields.category) {
     data.category = updateFields.category
-    // Keep categoryParent in sync with the selected Unter-category
+    // Keep categoryParent in sync with the selected Unter-category; the
+    // hierarchy wins over whatever parent the client happened to send along.
     const category = await prisma.category.findUnique({
       where: { name_type: { name: updateFields.category, type: 'expense' } },
       include: { parent: true },
     })
     if (category?.parent) data.categoryParent = category.parent.name
+    else if (updateFields.categoryParent) data.categoryParent = updateFields.categoryParent
+  } else if (updateFields.categoryParent) {
+    data.categoryParent = updateFields.categoryParent
   }
+
+  // Re-assigning the category by hand is exactly what resolves a pending one.
+  // Only an actual change counts – the edit form always sends both fields.
+  const categoryChanged =
+    (data.category !== undefined && data.category !== current.category) ||
+    (data.categoryParent !== undefined && data.categoryParent !== current.categoryParent)
+  if (categoryChanged) data.categoryPending = false
+
   if (updateFields.purchasedBy !== undefined) data.purchasedBy = updateFields.purchasedBy
   if (updateFields.amountEur !== undefined) data.amountEur = parseFloat(updateFields.amountEur)
   if (updateFields.reimbursementNeeded !== undefined) data.reimbursementNeeded = updateFields.reimbursementNeeded
@@ -50,8 +67,12 @@ export async function PATCH(
   if (markReimbursed === true) {
     data.status = 'reimbursed'
     data.reimbursedAt = new Date()
-  } else if (updateFields.status === 'pending') {
-    data.status = 'pending'
+  } else if (markPaid === true) {
+    data.status = 'paid'
+    data.reimbursedAt = new Date()
+  } else if (reset === true || updateFields.status === 'pending') {
+    // Back to whatever is still open for this payment mode.
+    data.status = current.paymentMode === 'reimbursement' ? 'pending' : 'open_payment'
     data.reimbursedAt = null
   }
 

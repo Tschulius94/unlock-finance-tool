@@ -62,7 +62,12 @@ export default function BudgetOverview({ role }: BudgetOverviewProps) {
             Kategorien verwalten →
           </Link>
         ) : (
-          <span />
+          <Link
+            href="/kategorie-vorschlagen"
+            className="text-sm text-amber-400 hover:text-amber-300 transition-colors"
+          >
+            Kategorie vorschlagen →
+          </Link>
         )}
         <label className="flex items-center gap-2 text-sm text-gray-400">
           Jahr

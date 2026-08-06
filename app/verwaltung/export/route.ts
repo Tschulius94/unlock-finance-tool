@@ -1,22 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/session'
-import { PAYMENT_MODE_LABELS } from '@/lib/paymentModes'
-import { formatDate } from '@/lib/format'
-
-function escapeCsv(value: unknown): string {
-  if (value === null || value === undefined) return ''
-  const str = String(value)
-  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes(';')) {
-    return `"${str.replace(/"/g, '""')}"`
-  }
-  return str
-}
-
-function formatAmount(amount: unknown): string {
-  if (amount === null || amount === undefined) return ''
-  return Number(amount).toFixed(2).replace('.', ',')
-}
+import { buildExpenseCsv, buildIncomeCsv } from '@/lib/csvExport'
+import { resolveCalendarRange } from '@/lib/dateRange'
 
 export async function GET(request: NextRequest) {
   const session = await getSession()
@@ -26,93 +12,62 @@ export async function GET(request: NextRequest) {
 
   const { searchParams } = new URL(request.url)
   const type = searchParams.get('type') || 'expenses'
-  const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
-
-  const BOM = '\uFEFF' // UTF-8 BOM for Excel compatibility
+  // Calendar (purchase-/incomeDate) is the tax-relevant basis and now the
+  // default; "festival" keeps the old behaviour of grouping by
+  // Expense/Income.festivalYear, a free-form label that can disagree with
+  // the actual cash-flow date.
+  const basis = searchParams.get('basis') === 'festival' ? 'festival' : 'calendar'
 
   if (type === 'expenses') {
-    const expenses = await prisma.expense.findMany({
-      where: { festivalYear },
-      orderBy: [{ category: 'asc' }, { purchaseDate: 'asc' }],
-    })
-
-    const headers = [
-      'ID', 'Erstellt am', 'Gekauft von', 'Beschreibung', 'Kategorie',
-      'Kaufdatum', 'Betrag (EUR)', 'Erstattung notwendig', 'Zahlungsweg', 'IBAN',
-      'Status', 'Erstattet am', 'Kategorie offen', 'Kommentar', 'Kassennotiz', 'Festivaljahr',
-    ]
-    let csv = BOM + headers.join(';') + '\n'
-
-    // Same wording as the UI badges – with two open states, a bare
-    // "Ausstehend" no longer says which one it is.
-    const statusLabels: Record<string, string> = {
-      pending: 'Erstattung offen',
-      open_payment: 'Zu bezahlen',
-      reimbursed: 'Erstattet',
-      paid: 'Bezahlt',
+    let label: string
+    let expenses
+    if (basis === 'festival') {
+      const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
+      label = String(festivalYear)
+      expenses = await prisma.expense.findMany({
+        where: { festivalYear },
+        orderBy: [{ category: 'asc' }, { purchaseDate: 'asc' }],
+      })
+    } else {
+      const range = resolveCalendarRange(searchParams)
+      label = range.label
+      expenses = await prisma.expense.findMany({
+        where: { purchaseDate: { gte: range.start, lt: range.end } },
+        orderBy: [{ category: 'asc' }, { purchaseDate: 'asc' }],
+      })
     }
 
-    for (const e of expenses) {
-      const row = [
-        e.id,
-        formatDate(e.createdAt),
-        e.purchasedBy,
-        e.itemDescription,
-        e.category,
-        formatDate(e.purchaseDate),
-        formatAmount(e.amountEur),
-        e.reimbursementNeeded ? 'Ja' : 'Nein',
-        PAYMENT_MODE_LABELS[e.paymentMode] || e.paymentMode,
-        e.iban,
-        statusLabels[e.status] || e.status,
-        formatDate(e.reimbursedAt),
-        e.categoryPending ? 'Ja' : 'Nein',
-        e.comment,
-        e.treasurerNote,
-        e.festivalYear,
-      ].map(escapeCsv)
-      csv += row.join(';') + '\n'
-    }
-
-    return new NextResponse(csv, {
+    return new NextResponse(buildExpenseCsv(expenses), {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="ausgaben-${festivalYear}.csv"`,
+        'Content-Disposition': `attachment; filename="ausgaben-${label}.csv"`,
       },
     })
   }
 
   if (type === 'income') {
-    const incomes = await prisma.income.findMany({
-      where: { festivalYear },
-      orderBy: [{ category: 'asc' }, { incomeDate: 'asc' }],
-    })
-
-    const headers = [
-      'ID', 'Erstellt am', 'Beschreibung', 'Kategorie',
-      'Datum', 'Betrag (EUR)', 'Kategorie offen', 'Kommentar', 'Festivaljahr',
-    ]
-    let csv = BOM + headers.join(';') + '\n'
-
-    for (const i of incomes) {
-      const row = [
-        i.id,
-        formatDate(i.createdAt),
-        i.description,
-        i.category,
-        formatDate(i.incomeDate),
-        formatAmount(i.amountEur),
-        i.categoryPending ? 'Ja' : 'Nein',
-        i.comment,
-        i.festivalYear,
-      ].map(escapeCsv)
-      csv += row.join(';') + '\n'
+    let label: string
+    let incomes
+    if (basis === 'festival') {
+      const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
+      label = String(festivalYear)
+      incomes = await prisma.income.findMany({
+        where: { festivalYear },
+        orderBy: [{ category: 'asc' }, { incomeDate: 'asc' }],
+      })
+    } else {
+      const range = resolveCalendarRange(searchParams)
+      label = range.label
+      incomes = await prisma.income.findMany({
+        where: { incomeDate: { gte: range.start, lt: range.end } },
+        orderBy: [{ category: 'asc' }, { incomeDate: 'asc' }],
+      })
     }
 
-    return new NextResponse(csv, {
+    return new NextResponse(buildIncomeCsv(incomes), {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="einnahmen-${festivalYear}.csv"`,
+        'Content-Disposition': `attachment; filename="einnahmen-${label}.csv"`,
       },
     })
   }

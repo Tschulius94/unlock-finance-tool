@@ -1,6 +1,7 @@
 import { requireTreasurer } from '@/lib/auth'
 import NavBar from '@/components/NavBar'
 import TicketList from '@/components/TicketList'
+import ReceiptZipExport from '@/components/ReceiptZipExport'
 import Link from 'next/link'
 import { prisma } from '@/lib/db'
 import { formatEur, formatDate } from '@/lib/format'
@@ -20,6 +21,9 @@ export default async function VerwaltungPage({
   const initialStatus = searchParams.status === 'pending' ? 'pending' : 'all'
   const initialCategoryPending = searchParams.categoryPending === 'true'
   const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
+  // CSV-Export läuft standardmäßig über das Kalenderjahr des Kauf-/
+  // Einnahmedatums (steuerlich relevante Basis), nicht mehr über festivalYear.
+  const currentYear = new Date().getFullYear()
   const [incomeList, proposalCount, pendingCategoryCount] = await Promise.all([
     prisma.income.findMany({
       where: { festivalYear },
@@ -62,19 +66,21 @@ export default async function VerwaltungPage({
               )}
             </Link>
             <a
-              href={`${basePath}/verwaltung/export?type=expenses`}
+              href={`${basePath}/verwaltung/export?type=expenses&year=${currentYear}`}
               className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-xl text-sm transition-colors"
             >
-              CSV Ausgaben ↓
+              CSV Ausgaben {currentYear} ↓
             </a>
             <a
-              href={`${basePath}/verwaltung/export?type=income`}
+              href={`${basePath}/verwaltung/export?type=income&year=${currentYear}`}
               className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-xl text-sm transition-colors"
             >
-              CSV Einnahmen ↓
+              CSV Einnahmen {currentYear} ↓
             </a>
           </div>
         </div>
+
+        <ReceiptZipExport />
 
         {/* Expense Ticket List */}
         <section>

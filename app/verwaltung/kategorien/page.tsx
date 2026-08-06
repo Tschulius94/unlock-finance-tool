@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import NavBar from '@/components/NavBar'
 import Link from 'next/link'
 import { formatEur } from '@/lib/format'
@@ -11,6 +11,8 @@ interface CategoryNode {
   name: string
   type: string
   isActive: boolean
+  entryCount: number
+  plannedAmountEur: number | null
   children: CategoryNode[]
 }
 
@@ -38,13 +40,6 @@ interface DeclineNotice {
 
 type CategoryType = 'expense' | 'income'
 
-// A name collision the treasurer can resolve directly: the blocking category
-// is deactivated, so offer reactivating or really deleting it.
-interface NameConflict {
-  existingId: string
-  existingIsActive: boolean
-}
-
 interface RecurringExpense {
   id: string
   description: string
@@ -63,6 +58,26 @@ const INTERVAL_LABEL: Record<RecurringExpense['interval'], string> = {
   yearly: 'jährlich',
 }
 
+const COLLAPSE_STORAGE_KEY = 'unlock-finance:kategorien-collapsed-ober'
+
+function loadCollapsedIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set()
+  try {
+    const raw = window.localStorage.getItem(COLLAPSE_STORAGE_KEY)
+    return raw ? new Set(JSON.parse(raw)) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+
+function sortByName<T extends { name: string }>(items: T[]): T[] {
+  return items.slice().sort((a, b) => a.name.localeCompare(b.name, 'de'))
+}
+
+function sortTree(tree: CategoryNode[]): CategoryNode[] {
+  return sortByName(tree).map((o) => ({ ...o, children: sortByName(o.children) }))
+}
+
 export default function KategorienPage() {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -72,26 +87,18 @@ export default function KategorienPage() {
   const [recurringExpenses, setRecurringExpenses] = useState<RecurringExpense[]>([])
   const [loading, setLoading] = useState(true)
   const [declineNotice, setDeclineNotice] = useState<DeclineNotice | null>(null)
+  const [search, setSearch] = useState('')
+  const [collapsedOberIds, setCollapsedOberIds] = useState<Set<string>>(loadCollapsedIds)
 
-  // Add Oberkategorie form
-  const [newOberName, setNewOberName] = useState('')
-  const [newOberType, setNewOberType] = useState<CategoryType>('expense')
-  const [addingOber, setAddingOber] = useState(false)
-  const [oberError, setOberError] = useState('')
-  const [oberConflict, setOberConflict] = useState<NameConflict | null>(null)
-
-  // Add Unterkategorie form
-  const [newUnterName, setNewUnterName] = useState('')
-  const [newUnterType, setNewUnterType] = useState<CategoryType>('expense')
-  const [newUnterParentId, setNewUnterParentId] = useState('')
-  const [addingUnter, setAddingUnter] = useState(false)
-  const [unterError, setUnterError] = useState('')
-  const [unterConflict, setUnterConflict] = useState<NameConflict | null>(null)
+  const treeUrl = useCallback(
+    (type: CategoryType) => `${basePath}/api/categories?type=${type}&grouped=true&includeInactive=true&withStats=true`,
+    [basePath]
+  )
 
   const fetchAll = useCallback(async () => {
     const [expRes, incRes, propRes, recurringRes] = await Promise.all([
-      fetch(`${basePath}/api/categories?type=expense&grouped=true&includeInactive=true`),
-      fetch(`${basePath}/api/categories?type=income&grouped=true&includeInactive=true`),
+      fetch(treeUrl('expense')),
+      fetch(treeUrl('income')),
       fetch(`${basePath}/api/category-proposals`),
       fetch(`${basePath}/api/recurring-expenses`),
     ])
@@ -100,132 +107,157 @@ export default function KategorienPage() {
     if (propRes.ok) setProposals(await propRes.json())
     if (recurringRes.ok) setRecurringExpenses(await recurringRes.json())
     setLoading(false)
-  }, [basePath])
+  }, [basePath, treeUrl])
 
   useEffect(() => { fetchAll() }, [fetchAll])
 
-  const treeForType = (type: CategoryType) => (type === 'expense' ? expenseTree : incomeTree)
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(Array.from(collapsedOberIds)))
+    } catch {}
+  }, [collapsedOberIds])
 
-  async function addOberkategorie(e: React.FormEvent) {
-    e.preventDefault()
-    setAddingOber(true)
-    setOberError('')
-    setOberConflict(null)
+  // Only used after a proposal is accepted/declined – never toggles
+  // `loading`, so the tree below doesn't flicker or reset scroll position.
+  const refetchCategoriesAndProposals = useCallback(async () => {
+    const [expRes, incRes, propRes] = await Promise.all([
+      fetch(treeUrl('expense')),
+      fetch(treeUrl('income')),
+      fetch(`${basePath}/api/category-proposals`),
+    ])
+    if (expRes.ok) setExpenseTree(await expRes.json())
+    if (incRes.ok) setIncomeTree(await incRes.json())
+    if (propRes.ok) setProposals(await propRes.json())
+  }, [basePath, treeUrl])
 
+  function updateTree(type: CategoryType, updater: (tree: CategoryNode[]) => CategoryNode[]) {
+    if (type === 'expense') setExpenseTree((prev) => sortTree(updater(prev)))
+    else setIncomeTree((prev) => sortTree(updater(prev)))
+  }
+
+  function toggleOberCollapse(id: string) {
+    setCollapsedOberIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  async function addOberkategorie(type: CategoryType, name: string) {
     const res = await fetch(`${basePath}/api/categories`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newOberName, type: newOberType }),
+      body: JSON.stringify({ name, type }),
     })
-
-    if (res.ok) {
-      setNewOberName('')
-      fetchAll()
-    } else {
-      const data = await res.json()
-      setOberError(data.error || 'Fehler beim Anlegen.')
-      if (data.existingId && data.existingIsActive === false) {
-        setOberConflict({ existingId: data.existingId, existingIsActive: data.existingIsActive })
-      }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new Error(data.error || 'Fehler beim Anlegen.')
     }
-    setAddingOber(false)
+    const created = await res.json()
+    const node: CategoryNode = {
+      id: created.id, name: created.name, type: created.type, isActive: created.isActive,
+      entryCount: 0, plannedAmountEur: null, children: [],
+    }
+    updateTree(type, (tree) => [...tree, node])
   }
 
-  async function addUnterkategorie(e: React.FormEvent) {
-    e.preventDefault()
-    if (!newUnterParentId) {
-      setUnterError('Bitte eine Oberkategorie wählen.')
-      return
-    }
-    setAddingUnter(true)
-    setUnterError('')
-    setUnterConflict(null)
-
+  async function addUnterkategorie(type: CategoryType, oberId: string, name: string) {
     const res = await fetch(`${basePath}/api/categories`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newUnterName, type: newUnterType, parentId: newUnterParentId }),
+      body: JSON.stringify({ name, type, parentId: oberId }),
     })
-
-    if (res.ok) {
-      setNewUnterName('')
-      fetchAll()
-    } else {
-      const data = await res.json()
-      setUnterError(data.error || 'Fehler beim Anlegen.')
-      if (data.existingId && data.existingIsActive === false) {
-        setUnterConflict({ existingId: data.existingId, existingIsActive: data.existingIsActive })
-      }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new Error(data.error || 'Fehler beim Anlegen.')
     }
-    setAddingUnter(false)
+    const created = await res.json()
+    const node: CategoryNode = {
+      id: created.id, name: created.name, type: created.type, isActive: created.isActive,
+      entryCount: 0, plannedAmountEur: null, children: [],
+    }
+    updateTree(type, (tree) =>
+      tree.map((o) => (o.id === oberId ? { ...o, children: [...o.children, node] } : o))
+    )
   }
 
-  async function resolveConflict(conflict: NameConflict, how: 'reactivate' | 'delete') {
-    if (how === 'reactivate') {
-      await reactivateCategory(conflict.existingId)
-    } else {
-      await fetch(`${basePath}/api/categories/${conflict.existingId}?force=true`, { method: 'DELETE' })
-      fetchAll()
-    }
-    setOberError('')
-    setOberConflict(null)
-    setUnterError('')
-    setUnterConflict(null)
-  }
-
-  async function renameCategory(id: string, name: string) {
-    await fetch(`${basePath}/api/categories/${id}`, {
+  async function renameCategory(type: CategoryType, id: string, name: string): Promise<boolean> {
+    const res = await fetch(`${basePath}/api/categories/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
     })
-    fetchAll()
+    if (!res.ok) return false
+    const updated = await res.json()
+    updateTree(type, (tree) =>
+      tree.map((o) =>
+        o.id === id
+          ? { ...o, name: updated.name }
+          : { ...o, children: o.children.map((c) => (c.id === id ? { ...c, name: updated.name } : c)) }
+      )
+    )
+    return true
   }
 
-  async function deleteCategory(name: string, hasChildren: boolean, id: string) {
+  async function deleteCategory(type: CategoryType, node: CategoryNode, isOber: boolean) {
+    const hasChildren = isOber && node.children.length > 0
     const message = hasChildren
-      ? `„${name}“ und alle ihre Unterkategorien wirklich löschen?`
-      : `„${name}“ wirklich löschen?`
+      ? `„${node.name}“ und alle ihre Unterkategorien wirklich löschen?`
+      : `„${node.name}“ wirklich löschen?`
     if (!confirm(message)) return
 
     // The API refuses with 409 as long as bookings still point at the name –
     // ask again, this time with the concrete numbers.
-    const res = await fetch(`${basePath}/api/categories/${id}`, { method: 'DELETE' })
+    let res = await fetch(`${basePath}/api/categories/${node.id}`, { method: 'DELETE' })
 
     if (res.status === 409) {
       const data = await res.json()
-      if (data.requiresConfirmation) {
-        const confirmed = confirm(
-          `„${data.categoryName}“ löschen?\n\n` +
-            `${data.affectedExpenses} Ausgaben und ${data.affectedIncomes} Einnahmen verweisen auf diese Kategorie.\n` +
-            'Die Buchungen bleiben erhalten, werden aber als „Kategorie offen“ markiert und müssen neu zugeordnet werden.\n' +
-            'Auch ein hinterlegtes Budget für diese Kategorie geht verloren.'
-        )
-        if (!confirmed) return
-        await fetch(`${basePath}/api/categories/${id}?force=true`, { method: 'DELETE' })
-      }
+      if (!data.requiresConfirmation) return
+      const confirmed = confirm(
+        `„${data.categoryName}“ löschen?\n\n` +
+          `${data.affectedExpenses} Ausgaben und ${data.affectedIncomes} Einnahmen verweisen auf diese Kategorie.\n` +
+          'Die Buchungen bleiben erhalten, werden aber als „Kategorie offen“ markiert und müssen neu zugeordnet werden.\n' +
+          'Auch ein hinterlegtes Budget für diese Kategorie geht verloren.'
+      )
+      if (!confirmed) return
+      res = await fetch(`${basePath}/api/categories/${node.id}?force=true`, { method: 'DELETE' })
     }
 
-    fetchAll()
+    if (!res.ok) return
+
+    updateTree(type, (tree) =>
+      isOber
+        ? tree.filter((o) => o.id !== node.id)
+        : tree.map((o) => ({ ...o, children: o.children.filter((c) => c.id !== node.id) }))
+    )
   }
 
-  async function reactivateCategory(id: string) {
-    await fetch(`${basePath}/api/categories/${id}`, {
+  async function reactivateCategory(type: CategoryType, id: string) {
+    const res = await fetch(`${basePath}/api/categories/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: true }),
     })
-    fetchAll()
+    if (!res.ok) return
+    updateTree(type, (tree) =>
+      tree.map((o) =>
+        o.id === id
+          ? { ...o, isActive: true }
+          : { ...o, children: o.children.map((c) => (c.id === id ? { ...c, isActive: true } : c)) }
+      )
+    )
   }
 
   async function deactivateRecurring(id: string) {
     if (!confirm('Laufende Kosten wirklich deaktivieren? Zukünftige Ausgaben werden dann nicht mehr automatisch erzeugt.')) return
-    await fetch(`${basePath}/api/recurring-expenses/${id}`, {
+    const res = await fetch(`${basePath}/api/recurring-expenses/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: false }),
     })
-    fetchAll()
+    if (!res.ok) return
+    setRecurringExpenses((prev) => prev.map((r) => (r.id === id ? { ...r, isActive: false } : r)))
   }
 
   async function handleProposal(proposal: Proposal, action: 'accept' | 'decline') {
@@ -250,10 +282,8 @@ export default function KategorienPage() {
       setDeclineNotice(null)
     }
 
-    fetchAll()
+    await refetchCategoriesAndProposals()
   }
-
-  const inputClass = 'bg-gray-800 border border-gray-700 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-amber-500'
 
   return (
     <div className="min-h-screen bg-gray-950">
@@ -390,245 +420,440 @@ export default function KategorienPage() {
           </section>
         )}
 
-        {/* Add New Oberkategorie */}
-        <section className={cardClass + ' p-5'}>
-          <h2 className="font-semibold text-white mb-4">Neue Oberkategorie anlegen</h2>
-          <form onSubmit={addOberkategorie} className="flex flex-col sm:flex-row gap-3">
-            <input
-              type="text"
-              value={newOberName}
-              onChange={(e) => setNewOberName(e.target.value)}
-              placeholder="Name der Oberkategorie …"
-              required
-              className={inputClass + ' flex-1'}
-            />
-            <select
-              value={newOberType}
-              onChange={(e) => setNewOberType(e.target.value as CategoryType)}
-              className={inputClass}
-            >
-              <option value="expense">Ausgabe</option>
-              <option value="income">Einnahme</option>
-            </select>
-            <button
-              type="submit"
-              disabled={addingOber}
-              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 font-semibold rounded-xl text-sm transition-colors whitespace-nowrap"
-            >
-              {addingOber ? 'Anlegen …' : '+ Anlegen'}
-            </button>
-          </form>
-          {oberError && <p className="text-red-400 text-sm mt-2">{oberError}</p>}
-          {oberConflict && <ConflictActions conflict={oberConflict} onResolve={resolveConflict} />}
-        </section>
-
-        {/* Add New Unterkategorie */}
-        <section className={cardClass + ' p-5'}>
-          <h2 className="font-semibold text-white mb-4">Neue Unterkategorie anlegen</h2>
-          <form onSubmit={addUnterkategorie} className="flex flex-col sm:flex-row gap-3">
-            <select
-              value={newUnterType}
-              onChange={(e) => {
-                setNewUnterType(e.target.value as CategoryType)
-                setNewUnterParentId('')
-              }}
-              className={inputClass}
-            >
-              <option value="expense">Ausgabe</option>
-              <option value="income">Einnahme</option>
-            </select>
-            <select
-              value={newUnterParentId}
-              onChange={(e) => setNewUnterParentId(e.target.value)}
-              required
-              className={inputClass}
-            >
-              <option value="">Oberkategorie wählen …</option>
-              {treeForType(newUnterType).map((ober) => (
-                <option key={ober.id} value={ober.id}>{ober.name}</option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={newUnterName}
-              onChange={(e) => setNewUnterName(e.target.value)}
-              placeholder="Name der Unterkategorie …"
-              required
-              className={inputClass + ' flex-1'}
-            />
-            <button
-              type="submit"
-              disabled={addingUnter}
-              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 font-semibold rounded-xl text-sm transition-colors whitespace-nowrap"
-            >
-              {addingUnter ? 'Anlegen …' : '+ Anlegen'}
-            </button>
-          </form>
-          {unterError && <p className="text-red-400 text-sm mt-2">{unterError}</p>}
-          {unterConflict && <ConflictActions conflict={unterConflict} onResolve={resolveConflict} />}
-        </section>
+        {/* Search */}
+        <div className="sticky top-14 z-[5] py-2 bg-gray-950/95 backdrop-blur">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Kategorie suchen …"
+            className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-2.5 text-white text-sm placeholder-gray-500 focus:outline-none focus:border-amber-500"
+          />
+        </div>
 
         {/* Expense Categories */}
-        <section>
-          <h2 className="text-lg font-semibold text-white mb-3">Ausgaben-Kategorien</h2>
-          <CategoryTree
-            tree={expenseTree}
-            loading={loading}
-            onRename={renameCategory}
-            onDelete={deleteCategory}
-            onReactivate={reactivateCategory}
-          />
-        </section>
+        <CategoryTreeSection
+          title="Ausgaben-Kategorien"
+          tree={expenseTree}
+          loading={loading}
+          search={search}
+          collapsedOberIds={collapsedOberIds}
+          onToggleOber={toggleOberCollapse}
+          onRename={(id, name) => renameCategory('expense', id, name)}
+          onDelete={(node, isOber) => deleteCategory('expense', node, isOber)}
+          onReactivate={(id) => reactivateCategory('expense', id)}
+          onAddOber={(name) => addOberkategorie('expense', name)}
+          onAddUnter={(oberId, name) => addUnterkategorie('expense', oberId, name)}
+        />
 
         {/* Income Categories */}
-        <section>
-          <h2 className="text-lg font-semibold text-white mb-3">Einnahmen-Kategorien</h2>
-          <CategoryTree
-            tree={incomeTree}
-            loading={loading}
-            onRename={renameCategory}
-            onDelete={deleteCategory}
-            onReactivate={reactivateCategory}
-          />
-        </section>
+        <CategoryTreeSection
+          title="Einnahmen-Kategorien"
+          tree={incomeTree}
+          loading={loading}
+          search={search}
+          collapsedOberIds={collapsedOberIds}
+          onToggleOber={toggleOberCollapse}
+          onRename={(id, name) => renameCategory('income', id, name)}
+          onDelete={(node, isOber) => deleteCategory('income', node, isOber)}
+          onReactivate={(id) => reactivateCategory('income', id)}
+          onAddOber={(name) => addOberkategorie('income', name)}
+          onAddUnter={(oberId, name) => addUnterkategorie('income', oberId, name)}
+        />
       </div>
     </div>
   )
 }
 
-function ConflictActions({
-  conflict,
-  onResolve,
-}: {
-  conflict: NameConflict
-  onResolve: (conflict: NameConflict, how: 'reactivate' | 'delete') => void
-}) {
-  return (
-    <div className="flex gap-2 mt-2">
-      <button
-        type="button"
-        onClick={() => onResolve(conflict, 'reactivate')}
-        className="text-xs px-3 py-1.5 rounded-lg bg-green-900/30 hover:bg-green-700/40 text-green-400 transition-colors"
-      >
-        Reaktivieren
-      </button>
-      <button
-        type="button"
-        onClick={() => onResolve(conflict, 'delete')}
-        className="text-xs px-3 py-1.5 rounded-lg bg-red-900/40 hover:bg-red-800/50 text-red-400 transition-colors"
-      >
-        Endgültig löschen
-      </button>
-    </div>
-  )
+function oberMatchesSearch(ober: CategoryNode, q: string): boolean {
+  if (!q) return true
+  if (ober.name.toLowerCase().includes(q)) return true
+  return ober.children.some((c) => c.isActive && c.name.toLowerCase().includes(q))
 }
 
-function CategoryTree({
+interface DeactivatedItem {
+  id: string
+  name: string
+  isOber: boolean
+  parentName: string | null
+  node: CategoryNode
+}
+
+function CategoryTreeSection({
+  title,
   tree,
   loading,
+  search,
+  collapsedOberIds,
+  onToggleOber,
   onRename,
   onDelete,
   onReactivate,
+  onAddOber,
+  onAddUnter,
 }: {
+  title: string
   tree: CategoryNode[]
   loading: boolean
-  onRename: (id: string, name: string) => void
-  onDelete: (name: string, hasChildren: boolean, id: string) => void
+  search: string
+  collapsedOberIds: Set<string>
+  onToggleOber: (id: string) => void
+  onRename: (id: string, name: string) => Promise<boolean>
+  onDelete: (node: CategoryNode, isOber: boolean) => void
   onReactivate: (id: string) => void
+  onAddOber: (name: string) => Promise<void>
+  onAddUnter: (oberId: string, name: string) => Promise<void>
 }) {
-  if (loading) return <div className={cardClass + ' p-6 text-center text-gray-500 animate-pulse'}>Lade …</div>
-  if (!tree.length) return <div className={cardClass + ' p-6 text-center text-gray-500'}>Keine Kategorien.</div>
+  const [deactivatedOpen, setDeactivatedOpen] = useState(false)
+
+  const q = search.trim().toLowerCase()
+  const activeObers = tree.filter((o) => o.isActive)
+  const visibleObers = activeObers.filter((o) => oberMatchesSearch(o, q))
+
+  const deactivatedItems: DeactivatedItem[] = tree.flatMap((o) => {
+    const items: DeactivatedItem[] = []
+    if (!o.isActive) items.push({ id: o.id, name: o.name, isOber: true, parentName: null, node: o })
+    for (const c of o.children) {
+      if (!c.isActive) items.push({ id: c.id, name: c.name, isOber: false, parentName: o.name, node: c })
+    }
+    return items
+  })
 
   return (
-    <div className="space-y-3">
-      {tree.map((ober) => (
-        <div key={ober.id} className={cardClass + ' overflow-hidden'}>
-          <CategoryRow
-            category={ober}
-            bold
-            onRename={onRename}
-            onDelete={() => onDelete(ober.name, ober.children.length > 0, ober.id)}
-            onReactivate={onReactivate}
-          />
-          {ober.children.map((unter) => (
-            <div key={unter.id} className="border-t border-gray-800/50 pl-6">
-              <CategoryRow
-                category={unter}
-                onRename={onRename}
-                onDelete={() => onDelete(unter.name, false, unter.id)}
-                onReactivate={onReactivate}
-              />
-            </div>
+    <section>
+      <h2 className="text-lg font-semibold text-white mb-3">{title}</h2>
+      {loading ? (
+        <div className={cardClass + ' p-6 text-center text-gray-500 animate-pulse'}>Lade …</div>
+      ) : tree.length === 0 ? (
+        <div className={cardClass + ' p-6 text-center text-gray-500'}>Keine Kategorien.</div>
+      ) : (
+        <div className="space-y-3">
+          {visibleObers.length === 0 && q && (
+            <div className={cardClass + ' p-4 text-center text-gray-500 text-sm'}>Keine Treffer.</div>
+          )}
+
+          {visibleObers.map((ober) => (
+            <OberCard
+              key={ober.id}
+              ober={ober}
+              search={q}
+              collapsed={collapsedOberIds.has(ober.id)}
+              onToggleCollapse={() => onToggleOber(ober.id)}
+              onRename={onRename}
+              onDelete={onDelete}
+              onAddUnter={(name) => onAddUnter(ober.id, name)}
+            />
           ))}
+
+          <AddOberCard onAdd={onAddOber} />
+
+          {deactivatedItems.length > 0 && (
+            <DeactivatedSection
+              items={deactivatedItems}
+              open={deactivatedOpen}
+              onToggle={() => setDeactivatedOpen((v) => !v)}
+              onReactivate={onReactivate}
+              onDelete={onDelete}
+            />
+          )}
         </div>
-      ))}
-    </div>
+      )}
+    </section>
   )
 }
 
-function CategoryRow({
-  category,
+function StatsLabel({ entryCount, plannedAmountEur }: { entryCount: number; plannedAmountEur: number | null }) {
+  return (
+    <span className="text-xs text-gray-500 shrink-0 whitespace-nowrap">
+      {entryCount} Buchung{entryCount !== 1 ? 'en' : ''}
+      {plannedAmountEur !== null && <> · {formatEur(plannedAmountEur)} geplant</>}
+    </span>
+  )
+}
+
+function CategoryNameEditor({
+  id,
+  name,
   bold,
   onRename,
-  onDelete,
-  onReactivate,
 }: {
-  category: CategoryNode
+  id: string
+  name: string
   bold?: boolean
-  onRename: (id: string, name: string) => void
-  onDelete: () => void
-  onReactivate: (id: string) => void
+  onRename: (id: string, name: string) => Promise<boolean>
 }) {
   const [editing, setEditing] = useState(false)
-  const [name, setName] = useState(category.name)
+  const [value, setValue] = useState(name)
 
-  function saveRename() {
-    const trimmed = name.trim()
+  useEffect(() => {
+    if (!editing) setValue(name)
+  }, [name, editing])
+
+  async function save() {
+    const trimmed = value.trim()
     setEditing(false)
-    if (trimmed && trimmed !== category.name) onRename(category.id, trimmed)
-    else setName(category.name)
+    if (trimmed && trimmed !== name) {
+      const ok = await onRename(id, trimmed)
+      if (!ok) setValue(name)
+    } else {
+      setValue(name)
+    }
+  }
+
+  if (editing) {
+    return (
+      <input
+        autoFocus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); save() }
+          if (e.key === 'Escape') { setValue(name); setEditing(false) }
+        }}
+        className="bg-gray-800 border border-gray-700 rounded-lg px-2 py-1 text-white text-sm flex-1 min-w-0 focus:outline-none focus:border-amber-500"
+      />
+    )
   }
 
   return (
-    <div className={`flex items-center justify-between gap-2 px-4 py-3 ${!category.isActive ? 'opacity-50' : ''}`}>
-      {editing ? (
-        <input
-          autoFocus
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={saveRename}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') saveRename()
-            if (e.key === 'Escape') { setName(category.name); setEditing(false) }
-          }}
-          className="bg-gray-800 border border-gray-700 rounded-lg px-2 py-1 text-white text-sm flex-1 focus:outline-none focus:border-amber-500"
-        />
-      ) : (
-        <span
-          onClick={() => setEditing(true)}
-          className={`text-sm cursor-text ${bold ? 'font-semibold text-white' : 'text-gray-300'}`}
-          title="Klicken zum Umbenennen"
-        >
-          {category.name}
-        </span>
-      )}
-      <div className="flex items-center gap-2 shrink-0">
-        {category.isActive ? (
-          <button
-            onClick={onDelete}
-            className="text-xs px-3 py-1 rounded-lg bg-gray-700 hover:bg-red-900/40 text-gray-300 hover:text-red-400 transition-colors"
-          >
-            Löschen
-          </button>
-        ) : (
-          <button
-            onClick={() => onReactivate(category.id)}
-            className="text-xs px-3 py-1 rounded-lg bg-green-900/30 hover:bg-green-700/40 text-green-400 transition-colors"
-          >
-            Aktivieren
-          </button>
-        )}
+    <span
+      onClick={() => setEditing(true)}
+      className={`inline-flex items-center gap-1.5 cursor-text min-w-0 ${bold ? 'font-semibold text-white' : 'text-gray-300'}`}
+      title="Klicken zum Umbenennen"
+    >
+      <span className="truncate">{name}</span>
+      <span className="text-[11px] opacity-0 group-hover:opacity-100 transition-opacity shrink-0">✏️</span>
+    </span>
+  )
+}
+
+const deleteButtonClass =
+  'text-xs px-3 py-1 rounded-lg bg-gray-700 hover:bg-red-900/40 text-gray-300 hover:text-red-400 transition-colors shrink-0 ' +
+  'opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100'
+
+function OberCard({
+  ober,
+  search,
+  collapsed,
+  onToggleCollapse,
+  onRename,
+  onDelete,
+  onAddUnter,
+}: {
+  ober: CategoryNode
+  search: string
+  collapsed: boolean
+  onToggleCollapse: () => void
+  onRename: (id: string, name: string) => Promise<boolean>
+  onDelete: (node: CategoryNode, isOber: boolean) => void
+  onAddUnter: (name: string) => Promise<void>
+}) {
+  const activeChildren = ober.children.filter((c) => c.isActive)
+  const oberMatches = !search || ober.name.toLowerCase().includes(search)
+  const displayedChildren = activeChildren.filter((c) => oberMatches || c.name.toLowerCase().includes(search))
+
+  return (
+    <div className={cardClass + ' overflow-hidden'}>
+      <div className="group flex items-center justify-between gap-2 px-4 py-3">
+        <button type="button" onClick={onToggleCollapse} className="text-gray-500 hover:text-gray-300 shrink-0">
+          <span className="text-xs w-3 inline-block">{collapsed ? '▸' : '▾'}</span>
+        </button>
+        <div className="flex-1 min-w-0 flex items-center gap-2">
+          <CategoryNameEditor id={ober.id} name={ober.name} bold onRename={onRename} />
+          <span className="text-gray-500 text-xs font-normal shrink-0">({activeChildren.length})</span>
+        </div>
+        <StatsLabel entryCount={ober.entryCount} plannedAmountEur={ober.plannedAmountEur} />
+        <button type="button" onClick={() => onDelete(ober, true)} className={deleteButtonClass}>
+          Löschen
+        </button>
       </div>
+
+      {!collapsed && (
+        <>
+          {displayedChildren.map((unter) => (
+            <div key={unter.id} className="border-t border-gray-800/50 pl-6">
+              <UnterRow category={unter} onRename={onRename} onDelete={() => onDelete(unter, false)} />
+            </div>
+          ))}
+          <div className="pl-6">
+            <AddUnterRow onAdd={onAddUnter} />
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function UnterRow({
+  category,
+  onRename,
+  onDelete,
+}: {
+  category: CategoryNode
+  onRename: (id: string, name: string) => Promise<boolean>
+  onDelete: () => void
+}) {
+  return (
+    <div className="group flex items-center justify-between gap-2 px-4 py-2.5">
+      <div className="flex-1 min-w-0">
+        <CategoryNameEditor id={category.id} name={category.name} onRename={onRename} />
+      </div>
+      <StatsLabel entryCount={category.entryCount} plannedAmountEur={category.plannedAmountEur} />
+      <button type="button" onClick={onDelete} className={deleteButtonClass}>
+        Löschen
+      </button>
+    </div>
+  )
+}
+
+/**
+ * Shared by AddUnterRow/AddOberCard: a subtle, permanently visible "+ …"
+ * trigger that turns into an autofocused input. Enter saves and re-opens the
+ * field, cleared, for the next entry; Escape or blur-while-empty closes it.
+ */
+function InlineAddField({
+  label,
+  placeholder,
+  onAdd,
+  triggerClassName,
+  fieldClassName,
+}: {
+  label: string
+  placeholder: string
+  onAdd: (name: string) => Promise<void>
+  triggerClassName: string
+  fieldClassName: string
+}) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  async function commit() {
+    const trimmed = value.trim()
+    if (!trimmed) {
+      setEditing(false)
+      return
+    }
+    try {
+      await onAdd(trimmed)
+      setValue('')
+      setError('')
+      inputRef.current?.focus()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Fehler beim Anlegen.')
+    }
+  }
+
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => setEditing(true)} className={triggerClassName}>
+        {label}
+      </button>
+    )
+  }
+
+  return (
+    <div className={fieldClassName}>
+      <input
+        ref={inputRef}
+        autoFocus
+        value={value}
+        onChange={(e) => { setValue(e.target.value); if (error) setError('') }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); commit() }
+          if (e.key === 'Escape') { setValue(''); setError(''); setEditing(false) }
+        }}
+        onBlur={() => { if (!value.trim()) setEditing(false) }}
+        placeholder={placeholder}
+        className="w-full bg-transparent text-white text-sm focus:outline-none placeholder-gray-600"
+      />
+      {error && <p className="text-red-400 text-xs mt-1">{error}</p>}
+    </div>
+  )
+}
+
+function AddUnterRow({ onAdd }: { onAdd: (name: string) => Promise<void> }) {
+  return (
+    <InlineAddField
+      label="+ Unterkategorie"
+      placeholder="Name der Unterkategorie …"
+      onAdd={onAdd}
+      triggerClassName="w-full text-left px-4 py-2.5 border-t border-dashed border-gray-800 text-gray-500 hover:text-gray-300 text-sm transition-colors"
+      fieldClassName="border-t border-dashed border-gray-800 px-4 py-2"
+    />
+  )
+}
+
+function AddOberCard({ onAdd }: { onAdd: (name: string) => Promise<void> }) {
+  return (
+    <InlineAddField
+      label="+ Oberkategorie"
+      placeholder="Name der Oberkategorie …"
+      onAdd={onAdd}
+      triggerClassName="w-full text-left px-4 py-3 rounded-2xl border border-dashed border-gray-800 text-gray-500 hover:text-gray-300 hover:border-gray-700 text-sm transition-colors"
+      fieldClassName="rounded-2xl border border-dashed border-gray-700 px-4 py-3"
+    />
+  )
+}
+
+function DeactivatedSection({
+  items,
+  open,
+  onToggle,
+  onReactivate,
+  onDelete,
+}: {
+  items: DeactivatedItem[]
+  open: boolean
+  onToggle: () => void
+  onReactivate: (id: string) => void
+  onDelete: (node: CategoryNode, isOber: boolean) => void
+}) {
+  return (
+    <div className={cardClass + ' overflow-hidden'}>
+      <button
+        type="button"
+        onClick={onToggle}
+        className="w-full flex items-center gap-2 px-4 py-3 text-left text-sm text-gray-500 hover:text-gray-300 transition-colors"
+      >
+        <span className="text-xs w-3 inline-block">{open ? '▾' : '▸'}</span>
+        Deaktiviert ({items.length})
+      </button>
+      {open && (
+        <div>
+          {items.map((item) => (
+            <div
+              key={item.id}
+              className="group flex items-center justify-between gap-2 px-4 py-2.5 border-t border-gray-800/50 opacity-60"
+            >
+              <div className="min-w-0">
+                <span className="text-sm text-gray-300">{item.name}</span>
+                <span className="text-xs text-gray-600 ml-2">
+                  {item.isOber ? 'Oberkategorie' : `Unterkategorie von „${item.parentName}“`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onReactivate(item.id)}
+                  className="text-xs px-3 py-1 rounded-lg bg-green-900/30 hover:bg-green-700/40 text-green-400 transition-colors"
+                >
+                  Aktivieren
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDelete(item.node, item.isOber)}
+                  className={deleteButtonClass}
+                >
+                  Löschen
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

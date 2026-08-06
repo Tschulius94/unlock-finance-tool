@@ -302,6 +302,7 @@ docker compose up -d
 | `/verwaltung/kategorien` | Kategorien & Vorschläge | Kassenwart |
 | `/verwaltung/export?type=expenses` | CSV-Export Ausgaben | Kassenwart |
 | `/verwaltung/export?type=income` | CSV-Export Einnahmen | Kassenwart |
+| `/verwaltung/export/receipts` | ZIP-Export aller Belege eines Zeitraums | Kassenwart |
 
 ---
 
@@ -401,6 +402,28 @@ gilt:
 - betroffene Ausgaben/Einnahmen bleiben erhalten, werden aber auf
   `categoryPending: true` gesetzt und müssen neu zugeordnet werden
 
+### Kategorien-Seite: Bedienkonzept
+
+Anlegen passiert dort, wo man gerade ist – es gibt keine Formulare mehr oben
+auf der Seite. Jede Oberkategorie-Karte hat als letzte Zeile eine dezente,
+dauerhaft sichtbare Zeile „+ Unterkategorie“; ein Klick macht daraus ein
+Eingabefeld mit Autofokus. Enter speichert und lässt das Feld für den
+nächsten Eintrag geöffnet und geleert, Escape oder ein Blur bei leerem Feld
+schließt es wieder. Unter jedem Baum steht eine gleichartige Karte
+„+ Oberkategorie“. Typ und (bei Unterkategorien) Elternkategorie ergeben sich
+immer aus dem Kontext, es müssen keine Auswahlfelder mehr ausgefüllt werden.
+
+Ein sticky Suchfeld oben filtert beide Bäume nach Name; trifft eine
+Unterkategorie zu, bleibt ihre Oberkategorie sichtbar. Oberkategorie-Karten
+lassen sich per Chevron ein-/ausklappen (Klappzustand wird im Browser
+gemerkt), mit der Anzahl ihrer Unterkategorien im Kopf. Pro Kategorie steht
+rechts klein und grau, wie viele Buchungen auf sie laufen und welches Budget
+für das laufende Kalenderjahr hinterlegt ist. Deaktivierte Kategorien
+(technisch weiterhin möglich, aber über kein Formular mehr erzeugbar) stehen
+gesammelt in einem eingeklappten Abschnitt „Deaktiviert (n)“ am Ende jedes
+Baums. Anlegen, Umbenennen, Löschen und Aktivieren aktualisieren die Ansicht
+direkt (kein Neuladen der Seite, keine verlorene Scrollposition).
+
 ### Datenbank befüllen
 
 `prisma/seed.ts` (bzw. `prisma/seed-docker.js` für Docker-Deployments) spielt
@@ -424,6 +447,74 @@ docker compose exec app node prisma/seed-docker.js
 
 ---
 
+## Export: CSV und Belege
+
+### CSV-Export (`/verwaltung/export`)
+
+`GET /verwaltung/export?type=expenses|income` akzeptiert zusätzlich:
+
+| Parameter | Bedeutung |
+|---|---|
+| `year=YYYY` | Kalenderjahr; ohne Angabe das laufende Jahr |
+| `from=YYYY-MM-DD&to=YYYY-MM-DD` | freier Zeitraum, hat Vorrang vor `year` |
+| `basis=calendar\|festival` | Standard `calendar` |
+
+Mit `basis=calendar` (Standard) wird über `Expense.purchaseDate` bzw.
+`Income.incomeDate` gefiltert – das ist die **steuerlich relevante Basis**
+(EÜR/tax reporting läuft immer über das tatsächliche Kauf-/Einnahmedatum).
+Mit `basis=festival` filtert der Export wie bisher über `festivalYear`, ein
+freies Label, das vom tatsächlichen Datum abweichen kann. Die beiden
+Buttons auf `/verwaltung` verlinken auf das laufende Kalenderjahr
+(`CSV Ausgaben 2026 ↓`). Die CSV-Erzeugung selbst liegt in
+`lib/csvExport.ts` (`buildExpenseCsv`/`buildIncomeCsv`), BOM und
+Semikolon-Trennung sind unverändert.
+
+### Beleg-Dateinamen
+
+Belege liegen weiterhin unverändert unter ihrem technischen Namen
+(`uploads/receipts/{typ}/{id}[-payment].{ext}`) auf der Platte – nur beim
+Ausliefern (Detail-Ansicht, ZIP-Export) bekommen sie einen sprechenden Namen
+über `lib/receiptNaming.ts`:
+
+```
+{YYYY-MM-DD}_{Zahlungsempfänger}_{Beschreibung}_{Betrag}EUR_{beleg|rechnung}_{id6}.{ext}
+```
+
+z. B. `2026-03-14_Baumarkt-Meyer_Buehnenholz_42-50EUR_beleg_9fk2a1.webp`.
+Umlaute/ß werden transliteriert (ä→ae, ö→oe, ü→ue, ß→ss), übrige Sonderzeichen
+zu `-` zusammengefasst; Zahlungsempfänger und Beschreibung sind auf 30 bzw.
+40 Zeichen gekürzt, `id6` sind die letzten 6 Zeichen der Buchungs-ID.
+
+### ZIP-Export aller Belege (`/verwaltung/export/receipts`)
+
+`GET /verwaltung/export/receipts` (nur Kassenwart) packt alle Belege eines
+Zeitraums in ein ZIP-Archiv:
+
+| Parameter | Bedeutung |
+|---|---|
+| `year=YYYY` | Kalenderjahr; ohne Angabe (und ohne `from`/`to`) das laufende Jahr |
+| `from=YYYY-MM-DD&to=YYYY-MM-DD` | freier Zeitraum, hat Vorrang vor `year` |
+| `type=all\|expenses\|income` | Standard `all` |
+| `count=true` | liefert nur eine Vorschau als JSON (`entryCount`, `fileCount`, `missingCount`, `estimatedBytes`), ohne das ZIP zu bauen |
+
+Der Zeitraum läuft immer über `purchaseDate`/`incomeDate` (Kalenderbasis).
+Das Archiv (`belege-{Jahr oder von_bis_bis}.zip`) enthält:
+
+```
+belege-2026/
+  ausgaben/            Belege + ggf. Rechnungen (bei paymentInfoPath)
+  einnahmen/           Belege der Einnahmen
+  _uebersicht.csv      wie der normale CSV-Export, plus Spalte "Dateiname"
+  _fehlende-belege.csv alle Buchungen im Zeitraum ohne Beleg
+  _fehler.txt          nur vorhanden, wenn eine in der DB verzeichnete Datei
+                        auf der Platte fehlte
+```
+
+Aus Sicherheitsgründen (Speicher/Zeit) bricht der Export bei mehr als 800
+Dateien mit **400** ab und bittet, den Zeitraum einzuschränken. Auf
+`/verwaltung` steht dafür eine eigene Bedienzeile mit Jahres-/Zeitraum- und
+Typ-Auswahl sowie einer live aktualisierten Vorschau.
+
 ## Budget: Ober-Rahmenbudget vs. Summe der Unterkategorien
 
 Eine Oberkategorie kann ein eigenes Rahmenbudget bekommen (`CategoryBudget` auf
@@ -438,7 +529,7 @@ Kalenderjahr von `Expense.purchaseDate`, nicht `festivalYear`.
 
 ## Version
 
-Die in der Navigationsleiste angezeigte Versionsnummer (`v1.2.0`) stammt aus
+Die in der Navigationsleiste angezeigte Versionsnummer (`v1.3.0`) stammt aus
 `package.json` und wird zusammen mit dem Build-Datum in `next.config.js` als
 `NEXT_PUBLIC_APP_VERSION`/`NEXT_PUBLIC_BUILD_DATE` zur Build-Zeit fest in die
 App eingebacken (kein Auslesen zur Laufzeit) – ein `npm version` oder manuelles

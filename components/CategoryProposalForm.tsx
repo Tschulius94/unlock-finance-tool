@@ -13,6 +13,7 @@ import CategoryPicker, {
   resolvedParentName,
   validateCategorySelection,
 } from './CategoryPicker'
+import { inputClass, labelClass, primaryButtonClass } from '@/lib/ui'
 
 type CategoryType = 'expense' | 'income'
 
@@ -92,10 +93,6 @@ export default function CategoryProposalForm() {
     }
   }
 
-  const inputClass =
-    'w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors disabled:opacity-50'
-  const labelClass = 'block text-sm font-medium text-gray-400 mb-2'
-
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       {success && (
@@ -165,7 +162,7 @@ export default function CategoryProposalForm() {
       <button
         type="submit"
         disabled={loading}
-        className="w-full bg-amber-500 hover:bg-amber-400 disabled:bg-gray-700 disabled:text-gray-500 text-gray-950 font-semibold py-3 px-4 rounded-xl transition-colors text-base"
+        className={primaryButtonClass}
       >
         {loading ? 'Wird abgeschickt …' : 'Vorschlag abschicken'}
       </button>

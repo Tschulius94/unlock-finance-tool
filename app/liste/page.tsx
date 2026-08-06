@@ -3,7 +3,7 @@ import NavBar from '@/components/NavBar'
 import EntryListView from '@/components/EntryListView'
 
 export const metadata = {
-  title: 'Liste – Festival Finance',
+  title: 'Liste – UNLOCK Finance',
 }
 
 export default async function ListePage() {

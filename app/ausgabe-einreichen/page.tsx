@@ -3,7 +3,7 @@ import NavBar from '@/components/NavBar'
 import ExpenseForm from '@/components/ExpenseForm'
 
 export const metadata = {
-  title: 'Ausgabe einreichen – Festival Finance',
+  title: 'Ausgabe einreichen – UNLOCK Finance',
 }
 
 export default async function AusgabeEinreichenPage() {

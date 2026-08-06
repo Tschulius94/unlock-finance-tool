@@ -3,7 +3,7 @@ import NavBar from '@/components/NavBar'
 import IncomeForm from '@/components/IncomeForm'
 
 export const metadata = {
-  title: 'Einnahme eintragen – Festival Finance',
+  title: 'Einnahme eintragen – UNLOCK Finance',
 }
 
 export default async function EinnahmeEinreichenPage() {

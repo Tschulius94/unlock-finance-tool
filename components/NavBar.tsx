@@ -26,7 +26,13 @@ export default function NavBar({ role }: NavBarProps) {
           {/* Logo */}
           <Link href="/dashboard" className="flex items-center gap-2 font-semibold text-white">
             <span className="text-xl">🎪</span>
-            <span className="hidden sm:block text-sm">Festival Finance</span>
+            <span className="hidden sm:block text-sm">UNLOCK Finance</span>
+            <span
+              className="hidden sm:inline text-[10px] text-gray-500 font-normal"
+              title={`Build vom ${process.env.NEXT_PUBLIC_BUILD_DATE}`}
+            >
+              v{process.env.NEXT_PUBLIC_APP_VERSION}
+            </span>
           </Link>
 
           {/* Navigation Links */}

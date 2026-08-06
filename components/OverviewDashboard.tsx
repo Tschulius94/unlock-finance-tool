@@ -3,6 +3,8 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
+import { formatEur } from '@/lib/format'
+import { cardClass } from '@/lib/ui'
 
 const CategoryPieChart = dynamic(() => import('./CategoryPieChart'), { ssr: false })
 
@@ -32,13 +34,6 @@ interface OverviewDashboardProps {
 
 const INCOME_COLORS = ['#10b981', '#22c55e', '#84cc16', '#06b6d4', '#3b82f6', '#6366f1', '#a855f7', '#ec4899']
 const EXPENSE_COLORS = ['#f59e0b', '#f97316', '#ef4444', '#ec4899', '#a855f7', '#6366f1', '#3b82f6', '#06b6d4']
-
-function formatEur(amount: number) {
-  return new Intl.NumberFormat('de-DE', {
-    style: 'currency',
-    currency: 'EUR',
-  }).format(amount)
-}
 
 export default function OverviewDashboard({ role }: OverviewDashboardProps) {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -100,11 +95,11 @@ export default function OverviewDashboard({ role }: OverviewDashboardProps) {
     <div className="space-y-6">
       {/* Hero Numbers */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-gray-900 rounded-2xl p-5 border border-gray-800">
+        <div className={cardClass + ' p-5'}>
           <div className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">Einnahmen</div>
           <div className="text-2xl font-bold text-green-400">{formatEur(data.totalIncome)}</div>
         </div>
-        <div className="bg-gray-900 rounded-2xl p-5 border border-gray-800">
+        <div className={cardClass + ' p-5'}>
           <div className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">Ausgaben</div>
           <div className="text-2xl font-bold text-red-400">{formatEur(data.totalExpenses)}</div>
         </div>

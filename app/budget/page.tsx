@@ -3,7 +3,7 @@ import NavBar from '@/components/NavBar'
 import BudgetOverview from '@/components/BudgetOverview'
 
 export const metadata = {
-  title: 'Budget – Festival Finance',
+  title: 'Budget – UNLOCK Finance',
 }
 
 export default async function BudgetPage() {

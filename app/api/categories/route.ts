@@ -2,6 +2,85 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/session'
 
+interface CategoryStatsInput {
+  id: string
+  name: string
+  type: string
+  parentId: string | null
+}
+
+interface CategoryStats {
+  entryCountByCategoryId: Map<string, number>
+  plannedByCategoryId: Map<string, number>
+}
+
+// Names are unique per (name, type) – but NOT unique across the two types,
+// so an expense category and an income category may share a name and must
+// not be merged into the same count bucket.
+function statsKey(type: string, name: string) {
+  return `${type}:${name}`
+}
+
+/**
+ * Per category: how many bookings reference it (an Unterkategorie counts
+ * Expense/Income rows whose `category` matches its name; an Oberkategorie
+ * counts rows whose `categoryParent` matches, i.e. everything booked under
+ * any of its Unterkategorien), and its own CategoryBudget for the current
+ * calendar year, if one is set.
+ */
+async function loadStats(categories: CategoryStatsInput[]): Promise<CategoryStats> {
+  const entryCountByCategoryId = new Map<string, number>()
+  const plannedByCategoryId = new Map<string, number>()
+  if (categories.length === 0) return { entryCountByCategoryId, plannedByCategoryId }
+
+  const expenseNames = categories.filter((c) => c.type === 'expense').map((c) => c.name)
+  const incomeNames = categories.filter((c) => c.type === 'income').map((c) => c.name)
+  const currentYear = new Date().getFullYear()
+
+  const [expUnter, expOber, incUnter, incOber, budgets] = await Promise.all([
+    expenseNames.length
+      ? prisma.expense.groupBy({ by: ['category'], where: { category: { in: expenseNames } }, _count: { _all: true } })
+      : Promise.resolve([]),
+    expenseNames.length
+      ? prisma.expense.groupBy({ by: ['categoryParent'], where: { categoryParent: { in: expenseNames } }, _count: { _all: true } })
+      : Promise.resolve([]),
+    incomeNames.length
+      ? prisma.income.groupBy({ by: ['category'], where: { category: { in: incomeNames } }, _count: { _all: true } })
+      : Promise.resolve([]),
+    incomeNames.length
+      ? prisma.income.groupBy({ by: ['categoryParent'], where: { categoryParent: { in: incomeNames } }, _count: { _all: true } })
+      : Promise.resolve([]),
+    prisma.categoryBudget.findMany({
+      where: { year: currentYear, categoryId: { in: categories.map((c) => c.id) } },
+    }),
+  ])
+
+  const unterCountByKey = new Map<string, number>()
+  for (const row of expUnter) unterCountByKey.set(statsKey('expense', row.category), row._count._all)
+  for (const row of incUnter) unterCountByKey.set(statsKey('income', row.category), row._count._all)
+
+  const oberCountByKey = new Map<string, number>()
+  for (const row of expOber) oberCountByKey.set(statsKey('expense', row.categoryParent), row._count._all)
+  for (const row of incOber) oberCountByKey.set(statsKey('income', row.categoryParent), row._count._all)
+
+  for (const c of categories) {
+    const map = c.parentId === null ? oberCountByKey : unterCountByKey
+    entryCountByCategoryId.set(c.id, map.get(statsKey(c.type, c.name)) ?? 0)
+  }
+
+  for (const b of budgets) plannedByCategoryId.set(b.categoryId, Number(b.plannedAmountEur))
+
+  return { entryCountByCategoryId, plannedByCategoryId }
+}
+
+function withStatsFields<T extends CategoryStatsInput>(category: T, stats: CategoryStats) {
+  return {
+    ...category,
+    entryCount: stats.entryCountByCategoryId.get(category.id) ?? 0,
+    plannedAmountEur: stats.plannedByCategoryId.get(category.id) ?? null,
+  }
+}
+
 export async function GET(request: NextRequest) {
   const session = await getSession()
   if (!session.isLoggedIn) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -10,6 +89,7 @@ export async function GET(request: NextRequest) {
   const type = searchParams.get('type')
   const includeInactive = searchParams.get('includeInactive') === 'true'
   const grouped = searchParams.get('grouped') === 'true'
+  const withStats = searchParams.get('withStats') === 'true'
 
   const where: Record<string, unknown> = {}
   if (!includeInactive) where.isActive = true
@@ -26,7 +106,16 @@ export async function GET(request: NextRequest) {
       },
       orderBy: { name: 'asc' },
     })
-    return NextResponse.json(obers)
+
+    if (!withStats) return NextResponse.json(obers)
+
+    const stats = await loadStats(obers.flatMap((o) => [o, ...o.children]))
+    return NextResponse.json(
+      obers.map((o) => ({
+        ...withStatsFields(o, stats),
+        children: o.children.map((c) => withStatsFields(c, stats)),
+      }))
+    )
   }
 
   const categories = await prisma.category.findMany({
@@ -34,7 +123,10 @@ export async function GET(request: NextRequest) {
     orderBy: [{ name: 'asc' }],
   })
 
-  return NextResponse.json(categories)
+  if (!withStats) return NextResponse.json(categories)
+
+  const stats = await loadStats(categories)
+  return NextResponse.json(categories.map((c) => withStatsFields(c, stats)))
 }
 
 export async function POST(request: NextRequest) {

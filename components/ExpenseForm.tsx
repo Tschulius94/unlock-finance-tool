@@ -13,9 +13,17 @@ import CategoryPicker, {
   resolvedParentName,
   validateCategorySelection,
 } from './CategoryPicker'
+import { parseEurInput, formatEurInput } from '@/lib/money'
+import { inputClass, labelClass, fileInputClass, primaryButtonClass } from '@/lib/ui'
 
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024
 const RECEIPT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp'
+
+// A standalone error variant instead of composing on top of inputClass –
+// combining a second border/ring color into the same class string relies on
+// Tailwind's internal utility ordering to decide which one wins.
+const inputErrorClass =
+  'w-full bg-gray-800 border border-red-600 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 transition-colors disabled:opacity-50'
 
 type PaymentMode = 'reimbursement' | 'association_pay' | 'already_paid'
 
@@ -52,6 +60,7 @@ export default function ExpenseForm() {
   const [paymentInfoError, setPaymentInfoError] = useState('')
   const [categorySelection, setCategorySelection] = useState<CategorySelection>(emptyCategorySelection)
   const [categoryErrors, setCategoryErrors] = useState<CategorySelectionErrors>({})
+  const [amountError, setAmountError] = useState('')
 
   const [form, setForm] = useState({
     itemDescription: '',
@@ -103,6 +112,7 @@ export default function ExpenseForm() {
     })
     setCategorySelection(emptyCategorySelection)
     setCategoryErrors({})
+    setAmountError('')
     setReceiptFile(null)
     setReceiptError('')
     setPaymentInfoFile(null)
@@ -140,7 +150,12 @@ export default function ExpenseForm() {
 
     const nextCategoryErrors = validateCategorySelection(categorySelection)
     setCategoryErrors(nextCategoryErrors)
-    if (hasCategoryErrors(nextCategoryErrors)) return
+
+    const parsedAmount = parseEurInput(form.amountEur)
+    const amountInvalid = parsedAmount === null || parsedAmount <= 0
+    setAmountError(amountInvalid ? 'Bitte einen gültigen Betrag größer 0 eingeben (z. B. 12,50).' : '')
+
+    if (hasCategoryErrors(nextCategoryErrors) || amountInvalid) return
 
     setLoading(true)
     setError('')
@@ -160,7 +175,7 @@ export default function ExpenseForm() {
       fd.append('categoryProposalParent', parentName)
       fd.append('categoryProposalParentIsNew', String(isParentNew(categorySelection)))
     }
-    fd.append('amountEur', form.amountEur)
+    fd.append('amountEur', String(parsedAmount))
     fd.append('paymentMode', form.paymentMode)
     fd.append('paymentAuthorizedConfirmed', String(form.paymentAuthorizedConfirmed))
     if (form.paymentMode === 'reimbursement') fd.append('iban', form.iban)
@@ -200,13 +215,6 @@ export default function ExpenseForm() {
       setLoading(false)
     }
   }
-
-  const inputClass =
-    'w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors disabled:opacity-50'
-  const labelClass = 'block text-sm font-medium text-gray-400 mb-2'
-  const fileInputClass =
-    inputClass +
-    ' file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-amber-500 file:text-gray-950 file:font-medium file:cursor-pointer cursor-pointer'
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -317,15 +325,28 @@ export default function ExpenseForm() {
       <div>
         <label className={labelClass}>Betrag (EUR) *</label>
         <input
-          type="number"
+          type="text"
+          inputMode="decimal"
           value={form.amountEur}
-          onChange={(e) => set('amountEur', e.target.value)}
+          onChange={(e) => {
+            set('amountEur', e.target.value)
+            if (amountError) setAmountError('')
+          }}
+          onBlur={() => {
+            if (!form.amountEur.trim()) return
+            const parsed = parseEurInput(form.amountEur)
+            if (parsed === null || parsed <= 0) {
+              setAmountError('Bitte einen gültigen Betrag größer 0 eingeben (z. B. 12,50).')
+              return
+            }
+            setAmountError('')
+            set('amountEur', formatEurInput(parsed))
+          }}
           placeholder="0,00"
-          step="0.01"
-          min="0.01"
           required
-          className={inputClass}
+          className={amountError ? inputErrorClass : inputClass}
         />
+        {amountError && <p className="text-red-400 text-xs mt-1">{amountError}</p>}
       </div>
 
       {/* Payment mode */}
@@ -473,8 +494,8 @@ export default function ExpenseForm() {
 
       <button
         type="submit"
-        disabled={loading || !!receiptError || !!paymentInfoError}
-        className="w-full bg-amber-500 hover:bg-amber-400 disabled:bg-gray-700 disabled:text-gray-500 text-gray-950 font-semibold py-3 px-4 rounded-xl transition-colors text-base"
+        disabled={loading || !!receiptError || !!paymentInfoError || !!amountError}
+        className={primaryButtonClass}
       >
         {loading
           ? 'Wird eingereicht …'

@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import StatusBadge from './StatusBadge'
+import { formatEur, formatDate } from '@/lib/format'
+import { cardClass, secondaryButtonClass } from '@/lib/ui'
 
 interface Expense {
   id: string
@@ -36,15 +38,6 @@ const PAYMENT_MODE_LABEL: Record<string, string> = {
   reimbursement: 'Auslage – Erstattung an das Mitglied',
   association_pay: 'Rechnung – vom Unlock-Konto zu bezahlen',
   already_paid: 'Bereits vom Unlock-Konto bezahlt',
-}
-
-function formatEur(amount: number | string) {
-  return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(amount))
-}
-
-function formatDate(dateStr: string | null | undefined) {
-  if (!dateStr) return '–'
-  return new Date(dateStr).toLocaleDateString('de-DE')
 }
 
 interface TicketListProps {
@@ -173,7 +166,7 @@ export default function TicketList({ initialStatus = 'all', initialCategoryPendi
   return (
     <div className="space-y-4">
       {/* Filters */}
-      <div className="bg-gray-900 rounded-2xl p-4 border border-gray-800">
+      <div className={cardClass + ' p-4'}>
         <h3 className="text-sm font-medium text-gray-400 mb-3">Filter</h3>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <select
@@ -247,15 +240,13 @@ export default function TicketList({ initialStatus = 'all', initialCategoryPendi
       <div className="text-sm text-gray-400">
         {expenses.length} Einträge ·{' '}
         <span className="text-amber-400">
-          {new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(
-            expenses.reduce((s, e) => s + Number(e.amountEur), 0)
-          )}
+          {formatEur(expenses.reduce((s, e) => s + Number(e.amountEur), 0))}
         </span>{' '}
         gesamt
       </div>
 
       {/* Table */}
-      <div className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+      <div className={cardClass + ' overflow-hidden'}>
         {loading ? (
           <div className="p-8 text-center text-gray-500 animate-pulse">Lade …</div>
         ) : expenses.length === 0 ? (
@@ -486,7 +477,7 @@ export default function TicketList({ initialStatus = 'all', initialCategoryPendi
                 <>
                   <button
                     onClick={startEdit}
-                    className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-xl text-sm transition-colors"
+                    className={secondaryButtonClass}
                   >
                     Bearbeiten
                   </button>
@@ -509,7 +500,7 @@ export default function TicketList({ initialStatus = 'all', initialCategoryPendi
                   {(selected.status === 'reimbursed' || selected.status === 'paid') && (
                     <button
                       onClick={() => resetStatus(selected.id)}
-                      className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-xl text-sm transition-colors"
+                      className={secondaryButtonClass}
                     >
                       Zurücksetzen
                     </button>
@@ -532,7 +523,7 @@ export default function TicketList({ initialStatus = 'all', initialCategoryPendi
                   </button>
                   <button
                     onClick={() => setEditMode(false)}
-                    className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-xl text-sm transition-colors"
+                    className={secondaryButtonClass}
                   >
                     Abbrechen
                   </button>

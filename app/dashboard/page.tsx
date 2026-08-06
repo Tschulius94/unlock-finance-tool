@@ -4,7 +4,7 @@ import OverviewDashboard from '@/components/OverviewDashboard'
 import Link from 'next/link'
 
 export const metadata = {
-  title: 'Übersicht – Festival Finance',
+  title: 'Übersicht – UNLOCK Finance',
 }
 
 export default async function DashboardPage() {

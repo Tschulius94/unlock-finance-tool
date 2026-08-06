@@ -1,11 +1,14 @@
 import { requireTreasurer } from '@/lib/auth'
 import NavBar from '@/components/NavBar'
 import TicketList from '@/components/TicketList'
+import ReceiptZipExport from '@/components/ReceiptZipExport'
 import Link from 'next/link'
 import { prisma } from '@/lib/db'
+import { formatEur, formatDate } from '@/lib/format'
+import { cardClass } from '@/lib/ui'
 
 export const metadata = {
-  title: 'Verwaltung – Festival Finance',
+  title: 'Verwaltung – UNLOCK Finance',
 }
 
 export default async function VerwaltungPage({
@@ -18,6 +21,9 @@ export default async function VerwaltungPage({
   const initialStatus = searchParams.status === 'pending' ? 'pending' : 'all'
   const initialCategoryPending = searchParams.categoryPending === 'true'
   const festivalYear = parseInt(process.env.FESTIVAL_YEAR || '2025')
+  // CSV-Export läuft standardmäßig über das Kalenderjahr des Kauf-/
+  // Einnahmedatums (steuerlich relevante Basis), nicht mehr über festivalYear.
+  const currentYear = new Date().getFullYear()
   const [incomeList, proposalCount, pendingCategoryCount] = await Promise.all([
     prisma.income.findMany({
       where: { festivalYear },
@@ -60,19 +66,21 @@ export default async function VerwaltungPage({
               )}
             </Link>
             <a
-              href={`${basePath}/verwaltung/export?type=expenses`}
+              href={`${basePath}/verwaltung/export?type=expenses&year=${currentYear}`}
               className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-xl text-sm transition-colors"
             >
-              CSV Ausgaben ↓
+              CSV Ausgaben {currentYear} ↓
             </a>
             <a
-              href={`${basePath}/verwaltung/export?type=income`}
+              href={`${basePath}/verwaltung/export?type=income&year=${currentYear}`}
               className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-xl text-sm transition-colors"
             >
-              CSV Einnahmen ↓
+              CSV Einnahmen {currentYear} ↓
             </a>
           </div>
         </div>
+
+        <ReceiptZipExport />
 
         {/* Expense Ticket List */}
         <section>
@@ -107,22 +115,14 @@ function IncomeList({
 }) {
   if (!incomes.length) {
     return (
-      <div className="bg-gray-900 rounded-2xl border border-gray-800 p-8 text-center text-gray-500">
+      <div className={cardClass + ' p-8 text-center text-gray-500'}>
         Keine Einnahmen vorhanden.
       </div>
     )
   }
 
-  function formatEur(amount: unknown) {
-    return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(amount))
-  }
-
-  function formatDate(date: Date) {
-    return new Date(date).toLocaleDateString('de-DE')
-  }
-
   return (
-    <div className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+    <div className={cardClass + ' overflow-hidden'}>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -141,7 +141,7 @@ function IncomeList({
                 <td className="px-4 py-3 text-gray-200 max-w-48 truncate">{income.description}</td>
                 <td className="px-4 py-3 text-gray-400">{income.category}</td>
                 <td className="px-4 py-3 text-right font-mono font-medium text-green-400 whitespace-nowrap">
-                  {formatEur(income.amountEur)}
+                  {formatEur(Number(income.amountEur))}
                 </td>
                 <td className="px-4 py-3 text-gray-500 max-w-32 truncate">{income.comment || '–'}</td>
               </tr>

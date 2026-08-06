@@ -19,9 +19,8 @@ interface BudgetOberCategory {
   id: string
   name: string
   parentId: null
-  ownPlannedAmountEur: number | null
-  childrenPlannedSum: number
-  effectivePlannedAmountEur: number
+  plannedAmountEur: number | null
+  hasChildren: boolean
   spent: number
   children: BudgetUnterCategory[]
 }
@@ -127,7 +126,7 @@ export default function BudgetOverview({ role }: BudgetOverviewProps) {
   function findCommittedValue(categoryId: string): number | null | undefined {
     if (!data) return undefined
     for (const ober of data.categories) {
-      if (ober.id === categoryId) return ober.ownPlannedAmountEur
+      if (ober.id === categoryId) return ober.plannedAmountEur
       const unter = ober.children.find((c) => c.id === categoryId)
       if (unter) return unter.plannedAmountEur
     }
@@ -137,20 +136,15 @@ export default function BudgetOverview({ role }: BudgetOverviewProps) {
   function applyLocalUpdate(prev: BudgetData, categoryId: string, value: number | null): BudgetData {
     const categories = prev.categories.map((ober) => {
       if (ober.id === categoryId) {
-        return { ...ober, ownPlannedAmountEur: value, effectivePlannedAmountEur: value ?? ober.childrenPlannedSum }
+        return { ...ober, plannedAmountEur: value }
       }
       const childIdx = ober.children.findIndex((c) => c.id === categoryId)
       if (childIdx === -1) return ober
       const children = ober.children.map((c, i) => (i === childIdx ? { ...c, plannedAmountEur: value } : c))
-      const childrenPlannedSum = children.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0)
-      return {
-        ...ober,
-        children,
-        childrenPlannedSum,
-        effectivePlannedAmountEur: ober.ownPlannedAmountEur ?? childrenPlannedSum,
-      }
+      const plannedAmountEur = children.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0)
+      return { ...ober, children, plannedAmountEur }
     })
-    const totalPlanned = categories.reduce((sum, c) => sum + c.effectivePlannedAmountEur, 0)
+    const totalPlanned = categories.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0)
     return { ...prev, categories, totalPlanned }
   }
 
@@ -257,7 +251,7 @@ export default function BudgetOverview({ role }: BudgetOverviewProps) {
             categories={data.categories.map((c) => ({
               id: c.id,
               name: c.name,
-              effectivePlannedAmountEur: c.effectivePlannedAmountEur,
+              effectivePlannedAmountEur: c.plannedAmountEur ?? 0,
               spent: c.spent,
             }))}
             onSelectOber={selectOber}
@@ -268,11 +262,12 @@ export default function BudgetOverview({ role }: BudgetOverviewProps) {
   )
 }
 
-type RowKind = 'normal' | 'warn' | 'dim'
+type RowKind = 'normal' | 'dim'
 
+// Dim only when a row has neither a plan nor any spending at all – any
+// activity (plan or spend) renders normally, with no separate warning state.
 function rowKind(hasPlan: boolean, spent: number): RowKind {
-  if (hasPlan) return 'normal'
-  return spent > 0 ? 'warn' : 'dim'
+  return hasPlan || spent > 0 ? 'normal' : 'dim'
 }
 
 function BudgetTable({
@@ -309,10 +304,8 @@ function BudgetTable({
           <tbody>
             {data.categories.map((ober) => {
               const collapsed = collapsedOberIds.has(ober.id)
-              const hasPlan = ober.ownPlannedAmountEur !== null || ober.childrenPlannedSum > 0
+              const hasPlan = ober.plannedAmountEur !== null
               const kind = rowKind(hasPlan, ober.spent)
-              const overAllocated =
-                ober.ownPlannedAmountEur !== null && ober.childrenPlannedSum > ober.ownPlannedAmountEur
 
               return (
                 <Fragment key={ober.id}>
@@ -321,31 +314,26 @@ function BudgetTable({
                       if (el) rowRefs.current.set(ober.id, el)
                       else rowRefs.current.delete(ober.id)
                     }}
-                    className={`border-b border-gray-800/50 font-semibold ${
-                      kind === 'warn' ? 'bg-amber-900/10 border-l-2 border-l-amber-500' : 'bg-gray-800/40'
-                    }`}
+                    className="border-b border-gray-800/50 font-semibold bg-gray-800/40"
                   >
                     <td className="px-3 py-1.5">
                       <button type="button" onClick={() => onToggleOber(ober.id)} className="inline-flex items-center gap-1.5 text-left">
                         <span className="text-gray-500 text-xs w-3 inline-block shrink-0">{collapsed ? '▸' : '▾'}</span>
-                        <span className={kind === 'dim' ? 'text-gray-500' : kind === 'warn' ? 'text-amber-300' : 'text-white'}>
-                          {kind === 'warn' && '⚠️ '}
-                          {ober.name}
-                        </span>
+                        <span className={kind === 'dim' ? 'text-gray-500' : 'text-white'}>{ober.name}</span>
                         <span className="text-gray-500 text-xs font-normal">({ober.children.length})</span>
                       </button>
                     </td>
                     <td className="px-3 py-1.5 text-right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {role === 'treasurer' ? (
+                      {role === 'treasurer' && !ober.hasChildren ? (
                         <BudgetMoneyInput
-                          committedValue={ober.ownPlannedAmountEur}
+                          committedValue={ober.plannedAmountEur}
                           onCommit={(v) => onSave(ober.id, v)}
                           error={rowErrors[ober.id]}
                           saved={!!rowFlash[ober.id]}
                         />
                       ) : (
                         <span className={kind === 'dim' ? 'text-gray-500' : 'text-gray-100'}>
-                          {formatEur(ober.effectivePlannedAmountEur)}
+                          {formatEur(ober.plannedAmountEur)}
                         </span>
                       )}
                     </td>
@@ -356,20 +344,7 @@ function BudgetTable({
                       {formatEur(ober.spent)}
                     </td>
                     <td className="px-3 py-1.5 text-right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      <DifferenzCell hasPlan={hasPlan} planned={ober.effectivePlannedAmountEur} spent={ober.spent} />
-                    </td>
-                  </tr>
-
-                  {/* Rahmenbudget vs. sum-of-children breakdown */}
-                  <tr className={overAllocated ? 'bg-amber-900/10' : undefined}>
-                    <td colSpan={4} className={`px-3 pb-1.5 pl-8 text-[11px] ${overAllocated ? 'text-amber-400' : 'text-gray-500'}`}>
-                      {overAllocated
-                        ? `Unterkategorien überschreiten den Rahmen um ${formatEur(ober.childrenPlannedSum - (ober.ownPlannedAmountEur ?? 0))}`
-                        : ober.ownPlannedAmountEur !== null
-                          ? `Rahmenbudget · ${formatEur(ober.childrenPlannedSum)} auf Unterkategorien verteilt · ${formatEur(
-                              ober.ownPlannedAmountEur - ober.childrenPlannedSum
-                            )} noch frei`
-                          : `Kein Rahmenbudget · ${formatEur(ober.childrenPlannedSum)} aus Unterkategorien summiert`}
+                      <DifferenzCell hasPlan={hasPlan} planned={ober.plannedAmountEur ?? 0} spent={ober.spent} />
                     </td>
                   </tr>
 
@@ -429,11 +404,8 @@ function UnterRow({
   const kind = rowKind(hasPlan, category.spent)
 
   return (
-    <tr className={`border-b border-gray-800/30 ${kind === 'warn' ? 'bg-amber-900/10 border-l-2 border-l-amber-500' : ''}`}>
-      <td className={`px-3 py-1.5 pl-8 ${kind === 'dim' ? 'text-gray-500' : kind === 'warn' ? 'text-amber-300' : 'text-gray-300'}`}>
-        {kind === 'warn' && '⚠️ '}
-        {category.name}
-      </td>
+    <tr className="border-b border-gray-800/30">
+      <td className={`px-3 py-1.5 pl-8 ${kind === 'dim' ? 'text-gray-500' : 'text-gray-300'}`}>{category.name}</td>
       <td className="px-3 py-1.5 text-right" style={{ fontVariantNumeric: 'tabular-nums' }}>
         {role === 'treasurer' ? (
           <BudgetMoneyInput
@@ -460,11 +432,7 @@ function UnterRow({
 
 function DifferenzCell({ hasPlan, planned, spent }: { hasPlan: boolean; planned: number; spent: number }) {
   if (!hasPlan) {
-    return spent > 0 ? (
-      <span className="text-amber-400 font-medium">kein Budget</span>
-    ) : (
-      <span className="text-gray-500">–</span>
-    )
+    return <span className="text-gray-500">–</span>
   }
   const diff = planned - spent
   return diff >= 0 ? (

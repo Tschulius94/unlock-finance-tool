@@ -3,6 +3,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import NavBar from '@/components/NavBar'
 import Link from 'next/link'
+import { formatEur } from '@/lib/format'
+import { cardClass } from '@/lib/ui'
 
 interface CategoryNode {
   id: string
@@ -59,10 +61,6 @@ const INTERVAL_LABEL: Record<RecurringExpense['interval'], string> = {
   monthly: 'monatlich',
   quarterly: 'vierteljährlich',
   yearly: 'jährlich',
-}
-
-function formatEur(amount: string) {
-  return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(amount))
 }
 
 export default function KategorienPage() {
@@ -270,7 +268,7 @@ export default function KategorienPage() {
         {recurringExpenses.length > 0 && (
           <section>
             <h2 className="text-lg font-semibold text-white mb-3">Laufende Kosten</h2>
-            <div className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+            <div className={cardClass + ' overflow-hidden'}>
               {recurringExpenses.map((r, idx) => (
                 <div
                   key={r.id}
@@ -393,7 +391,7 @@ export default function KategorienPage() {
         )}
 
         {/* Add New Oberkategorie */}
-        <section className="bg-gray-900 rounded-2xl border border-gray-800 p-5">
+        <section className={cardClass + ' p-5'}>
           <h2 className="font-semibold text-white mb-4">Neue Oberkategorie anlegen</h2>
           <form onSubmit={addOberkategorie} className="flex flex-col sm:flex-row gap-3">
             <input
@@ -425,7 +423,7 @@ export default function KategorienPage() {
         </section>
 
         {/* Add New Unterkategorie */}
-        <section className="bg-gray-900 rounded-2xl border border-gray-800 p-5">
+        <section className={cardClass + ' p-5'}>
           <h2 className="font-semibold text-white mb-4">Neue Unterkategorie anlegen</h2>
           <form onSubmit={addUnterkategorie} className="flex flex-col sm:flex-row gap-3">
             <select
@@ -538,13 +536,13 @@ function CategoryTree({
   onDelete: (name: string, hasChildren: boolean, id: string) => void
   onReactivate: (id: string) => void
 }) {
-  if (loading) return <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6 text-center text-gray-500 animate-pulse">Lade …</div>
-  if (!tree.length) return <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6 text-center text-gray-500">Keine Kategorien.</div>
+  if (loading) return <div className={cardClass + ' p-6 text-center text-gray-500 animate-pulse'}>Lade …</div>
+  if (!tree.length) return <div className={cardClass + ' p-6 text-center text-gray-500'}>Keine Kategorien.</div>
 
   return (
     <div className="space-y-3">
       {tree.map((ober) => (
-        <div key={ober.id} className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+        <div key={ober.id} className={cardClass + ' overflow-hidden'}>
           <CategoryRow
             category={ober}
             bold

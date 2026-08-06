@@ -5,7 +5,7 @@ import './globals.css'
 const inter = Inter({ subsets: ['latin'] })
 
 export const metadata: Metadata = {
-  title: 'Festival Finance – unlock.family',
+  title: 'UNLOCK Finance – unlock.family',
   description: 'Finanzverwaltung für das unlock.family Festival',
 }
 

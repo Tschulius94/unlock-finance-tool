@@ -44,7 +44,7 @@ export default function LoginPage() {
       {/* Header */}
       <div className="text-center mb-10">
         <div className="text-5xl mb-3">🎪</div>
-        <h1 className="text-3xl font-bold text-white mb-1">Festival Finance</h1>
+        <h1 className="text-3xl font-bold text-white mb-1">UNLOCK Finance</h1>
         <p className="text-gray-400 text-sm">unlock.family · Festivaljahr {new Date().getFullYear()}</p>
       </div>
 
@@ -118,7 +118,7 @@ export default function LoginPage() {
         </form>
 
         <p className="text-center text-gray-600 text-xs mt-6">
-          Festival Finance · unlock e.V. · {new Date().getFullYear()}
+          UNLOCK Finance · unlock e.V. · {new Date().getFullYear()}
         </p>
       </div>
     </div>

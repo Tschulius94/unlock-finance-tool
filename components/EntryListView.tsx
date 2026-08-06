@@ -3,6 +3,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import StatusBadge from './StatusBadge'
 import { CategoryPendingBadge } from './TicketList'
+import { formatEur, formatDate } from '@/lib/format'
+import { cardClass } from '@/lib/ui'
 
 interface ExpenseEntry {
   id: string
@@ -41,14 +43,6 @@ interface Category {
 }
 
 type Tab = 'expenses' | 'income'
-
-function formatEur(amount: number | string) {
-  return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(amount))
-}
-
-function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('de-DE')
-}
 
 export default function EntryListView() {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -126,7 +120,7 @@ export default function EntryListView() {
       </div>
 
       {/* Filters */}
-      <div className="bg-gray-900 rounded-2xl p-4 border border-gray-800">
+      <div className={cardClass + ' p-4'}>
         <h3 className="text-sm font-medium text-gray-400 mb-3">Filter</h3>
         <div className={`grid grid-cols-2 gap-3 ${tab === 'expenses' ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-2 lg:grid-cols-4'}`}>
           {tab === 'expenses' && (
@@ -157,7 +151,7 @@ export default function EntryListView() {
       </div>
 
       {/* Table */}
-      <div className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+      <div className={cardClass + ' overflow-hidden'}>
         {loading ? (
           <div className="p-8 text-center text-gray-500 animate-pulse">Lade …</div>
         ) : tab === 'expenses' ? (

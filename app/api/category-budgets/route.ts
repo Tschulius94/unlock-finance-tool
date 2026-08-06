@@ -2,16 +2,27 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/session'
 
-interface BudgetCategory {
+interface BudgetUnterCategory {
   id: string
   name: string
-  parentId: string | null
+  parentId: string
   plannedAmountEur: number | null
   spent: number
 }
 
-interface BudgetOberCategory extends BudgetCategory {
-  children: BudgetCategory[]
+interface BudgetOberCategory {
+  id: string
+  name: string
+  parentId: null
+  // A category's own CategoryBudget row (its "Rahmenbudget") if one is set.
+  ownPlannedAmountEur: number | null
+  // Sum of its Unterkategorien's own planned amounts.
+  childrenPlannedSum: number
+  // What actually counts as "planned" for this Oberkategorie: the Rahmenbudget
+  // if set, otherwise the sum of its Unterkategorien.
+  effectivePlannedAmountEur: number
+  spent: number
+  children: BudgetUnterCategory[]
 }
 
 export async function GET(request: NextRequest) {
@@ -50,7 +61,7 @@ export async function GET(request: NextRequest) {
   const rangeStart = new Date(`${year}-01-01`)
   const rangeEnd = new Date(`${year + 1}-01-01`)
 
-  const [spentByCategory, spentByCategoryParent] = await Promise.all([
+  const [spentByCategory, spentByCategoryParent, totalSpentAgg] = await Promise.all([
     prisma.expense.groupBy({
       by: ['category'],
       where: { purchaseDate: { gte: rangeStart, lt: rangeEnd } },
@@ -61,33 +72,48 @@ export async function GET(request: NextRequest) {
       where: { purchaseDate: { gte: rangeStart, lt: rangeEnd } },
       _sum: { amountEur: true },
     }),
+    // The grand total, independent of whether a row's category/categoryParent
+    // still resolves to a real Category – this is what unassignedSpent is
+    // measured against below.
+    prisma.expense.aggregate({
+      where: { purchaseDate: { gte: rangeStart, lt: rangeEnd } },
+      _sum: { amountEur: true },
+    }),
   ])
 
   const spentByUnterName = new Map(spentByCategory.map((g) => [g.category, Number(g._sum.amountEur || 0)]))
   const spentByOberName = new Map(spentByCategoryParent.map((g) => [g.categoryParent, Number(g._sum.amountEur || 0)]))
+  const totalSpent = Number(totalSpentAgg._sum.amountEur || 0)
 
-  // An Oberkategorie never has its own CategoryBudget row – its planned
-  // amount is purely the sum of its Unterkategorien's planned amounts, so
-  // there's nothing to keep in sync when a child budget changes.
-  const result: BudgetOberCategory[] = obers.map((ober) => {
-    const children = ober.children.map((unter) => ({
+  const categories: BudgetOberCategory[] = obers.map((ober) => {
+    const children: BudgetUnterCategory[] = ober.children.map((unter) => ({
       id: unter.id,
       name: unter.name,
       parentId: ober.id,
       plannedAmountEur: plannedByCategoryId.get(unter.id) ?? null,
       spent: spentByUnterName.get(unter.name) || 0,
     }))
+    const childrenPlannedSum = children.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0)
+    const ownPlannedAmountEur = plannedByCategoryId.get(ober.id) ?? null
     return {
       id: ober.id,
       name: ober.name,
       parentId: null,
-      plannedAmountEur: children.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0),
+      ownPlannedAmountEur,
+      childrenPlannedSum,
+      effectivePlannedAmountEur: ownPlannedAmountEur ?? childrenPlannedSum,
       spent: spentByOberName.get(ober.name) || 0,
       children,
     }
   })
 
-  return NextResponse.json(result)
+  const totalPlanned = categories.reduce((sum, c) => sum + c.effectivePlannedAmountEur, 0)
+  const assignedSpent = categories.reduce((sum, c) => sum + c.spent, 0)
+  // Spending whose categoryParent no longer matches any active Oberkategorie
+  // (e.g. the category was deleted, or the entry is still categoryPending).
+  const unassignedSpent = totalSpent - assignedSpent
+
+  return NextResponse.json({ year, totalPlanned, totalSpent, unassignedSpent, categories })
 }
 
 export async function POST(request: NextRequest) {
@@ -101,6 +127,14 @@ export async function POST(request: NextRequest) {
   if (!categoryId || typeof year !== 'number' || Number.isNaN(year)) {
     return NextResponse.json({ error: 'categoryId und year sind erforderlich' }, { status: 400 })
   }
+
+  // A null amount clears the budget line again – for an Oberkategorie this
+  // drops the Rahmenbudget back to "sum of its Unterkategorien".
+  if (plannedAmountEur === null) {
+    await prisma.categoryBudget.deleteMany({ where: { categoryId, year } })
+    return NextResponse.json({ success: true, deleted: true })
+  }
+
   const amount = Number(plannedAmountEur)
   if (Number.isNaN(amount) || amount < 0) {
     return NextResponse.json({ error: 'plannedAmountEur muss eine positive Zahl sein' }, { status: 400 })

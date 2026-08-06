@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts'
+import { formatEur } from '@/lib/format'
+import { cardClass } from '@/lib/ui'
 
 interface CategoryChild {
   name: string
@@ -19,10 +21,6 @@ interface CategoryPieChartProps {
   emptyMessage: string
 }
 
-function formatEur(value: number) {
-  return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(value)
-}
-
 export default function CategoryPieChart({ title, data, colors, emptyMessage }: CategoryPieChartProps) {
   const [selected, setSelected] = useState<string | null>(null)
 
@@ -34,7 +32,7 @@ export default function CategoryPieChart({ title, data, colors, emptyMessage }: 
   }
 
   return (
-    <div className="bg-gray-900 rounded-2xl border border-gray-800 p-5">
+    <div className={cardClass + ' p-5'}>
       <h2 className="font-semibold text-white mb-4">{title}</h2>
 
       {data.length === 0 ? (

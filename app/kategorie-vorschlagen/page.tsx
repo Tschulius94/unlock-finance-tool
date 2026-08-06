@@ -3,7 +3,7 @@ import NavBar from '@/components/NavBar'
 import CategoryProposalForm from '@/components/CategoryProposalForm'
 
 export const metadata = {
-  title: 'Kategorie vorschlagen – Festival Finance',
+  title: 'Kategorie vorschlagen – UNLOCK Finance',
 }
 
 export default async function KategorieVorschlagenPage() {

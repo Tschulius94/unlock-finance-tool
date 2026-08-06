@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/session'
 import { PAYMENT_MODE_LABELS } from '@/lib/paymentModes'
+import { formatDate } from '@/lib/format'
 
 function escapeCsv(value: unknown): string {
   if (value === null || value === undefined) return ''
@@ -10,11 +11,6 @@ function escapeCsv(value: unknown): string {
     return `"${str.replace(/"/g, '""')}"`
   }
   return str
-}
-
-function formatDate(date: Date | null | undefined): string {
-  if (!date) return ''
-  return new Date(date).toLocaleDateString('de-DE')
 }
 
 function formatAmount(amount: unknown): string {

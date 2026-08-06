@@ -13,9 +13,16 @@ import CategoryPicker, {
   resolvedParentName,
   validateCategorySelection,
 } from './CategoryPicker'
+import { parseEurInput, formatEurInput } from '@/lib/money'
+import { inputClass, labelClass } from '@/lib/ui'
 
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024
 const RECEIPT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp'
+
+// See ExpenseForm.tsx for why this is a standalone string rather than a
+// composed override of inputClass.
+const inputErrorClass =
+  'w-full bg-gray-800 border border-red-600 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 transition-colors disabled:opacity-50'
 
 export default function IncomeForm() {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -29,6 +36,7 @@ export default function IncomeForm() {
   const [receiptError, setReceiptError] = useState('')
   const [categorySelection, setCategorySelection] = useState<CategorySelection>(emptyCategorySelection)
   const [categoryErrors, setCategoryErrors] = useState<CategorySelectionErrors>({})
+  const [amountError, setAmountError] = useState('')
 
   const [form, setForm] = useState({
     description: '',
@@ -64,6 +72,7 @@ export default function IncomeForm() {
     })
     setCategorySelection(emptyCategorySelection)
     setCategoryErrors({})
+    setAmountError('')
     setReceiptFile(null)
     setReceiptError('')
     if (fileInputRef.current) fileInputRef.current.value = ''
@@ -90,7 +99,12 @@ export default function IncomeForm() {
 
     const nextCategoryErrors = validateCategorySelection(categorySelection)
     setCategoryErrors(nextCategoryErrors)
-    if (hasCategoryErrors(nextCategoryErrors)) return
+
+    const parsedAmount = parseEurInput(form.amountEur)
+    const amountInvalid = parsedAmount === null || parsedAmount <= 0
+    setAmountError(amountInvalid ? 'Bitte einen gültigen Betrag größer 0 eingeben (z. B. 12,50).' : '')
+
+    if (hasCategoryErrors(nextCategoryErrors) || amountInvalid) return
 
     setLoading(true)
     setError('')
@@ -112,7 +126,7 @@ export default function IncomeForm() {
     }
     fd.append('receivedFrom', form.receivedFrom)
     fd.append('incomeDate', form.incomeDate)
-    fd.append('amountEur', form.amountEur)
+    fd.append('amountEur', String(parsedAmount))
     if (form.comment) fd.append('comment', form.comment)
     if (receiptFile) fd.append('receipt', receiptFile)
 
@@ -136,10 +150,6 @@ export default function IncomeForm() {
       setLoading(false)
     }
   }
-
-  const inputClass =
-    'w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors disabled:opacity-50'
-  const labelClass = 'block text-sm font-medium text-gray-400 mb-2'
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -205,15 +215,28 @@ export default function IncomeForm() {
         <div>
           <label className={labelClass}>Betrag (EUR) *</label>
           <input
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={form.amountEur}
-            onChange={(e) => set('amountEur', e.target.value)}
+            onChange={(e) => {
+              set('amountEur', e.target.value)
+              if (amountError) setAmountError('')
+            }}
+            onBlur={() => {
+              if (!form.amountEur.trim()) return
+              const parsed = parseEurInput(form.amountEur)
+              if (parsed === null || parsed <= 0) {
+                setAmountError('Bitte einen gültigen Betrag größer 0 eingeben (z. B. 12,50).')
+                return
+              }
+              setAmountError('')
+              set('amountEur', formatEurInput(parsed))
+            }}
             placeholder="0,00"
-            step="0.01"
-            min="0.01"
             required
-            className={inputClass}
+            className={amountError ? inputErrorClass : inputClass}
           />
+          {amountError && <p className="text-red-400 text-xs mt-1">{amountError}</p>}
         </div>
       </div>
 
@@ -248,7 +271,7 @@ export default function IncomeForm() {
 
       <button
         type="submit"
-        disabled={loading || !!receiptError}
+        disabled={loading || !!receiptError || !!amountError}
         className="w-full bg-green-600 hover:bg-green-500 disabled:bg-gray-700 disabled:text-gray-500 text-white font-semibold py-3 px-4 rounded-xl transition-colors text-base"
       >
         {loading ? 'Wird eingetragen …' : 'Einnahme eintragen'}

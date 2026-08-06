@@ -1,4 +1,4 @@
-# 🎪 Festival Finance – unlock.family
+# 🎪 UNLOCK Finance – unlock.family
 
 Finanzverwaltung für das unlock.family Festival.
 Mitglieder können Ausgaben und Einnahmen einreichen, der Kassenwart verwaltet alles.
@@ -424,4 +424,27 @@ docker compose exec app node prisma/seed-docker.js
 
 ---
 
-*unlock e.V. – Festival Finance · MIT License*
+## Budget: Ober-Rahmenbudget vs. Summe der Unterkategorien
+
+Eine Oberkategorie kann ein eigenes Rahmenbudget bekommen (`CategoryBudget` auf
+ihrer eigenen `categoryId`). Ist eines gesetzt, gilt **das** als ihr geplanter
+Betrag; ist keines gesetzt, gilt stattdessen die Summe der Budgets ihrer
+Unterkategorien. Die Summe der Unterkategorien wird auf der Budgetseite immer
+zusätzlich angezeigt, auch wenn ein Rahmen gesetzt ist – so fällt sofort auf,
+wenn die Unterkategorien den Rahmen überschreiten.
+
+Die Jahresabgrenzung folgt – wie bei den Auswertungen im Dashboard – dem
+Kalenderjahr von `Expense.purchaseDate`, nicht `festivalYear`.
+
+## Version
+
+Die in der Navigationsleiste angezeigte Versionsnummer (`v1.2.0`) stammt aus
+`package.json` und wird zusammen mit dem Build-Datum in `next.config.js` als
+`NEXT_PUBLIC_APP_VERSION`/`NEXT_PUBLIC_BUILD_DATE` zur Build-Zeit fest in die
+App eingebacken (kein Auslesen zur Laufzeit) – ein `npm version` oder manuelles
+Hochzählen in `package.json` reicht, das Datum stempelt sich beim nächsten
+`next build` von selbst.
+
+---
+
+*unlock e.V. – UNLOCK Finance · MIT License*

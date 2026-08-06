@@ -36,7 +36,9 @@ export function parseEurInput(raw: string): number | null {
     }
   }
 
-  const value = parseFloat(cleaned)
+  // Number() rejects trailing garbage ("50-" -> NaN) where parseFloat would
+  // silently parse the leading numeric prefix and return 50.
+  const value = Number(cleaned)
   if (Number.isNaN(value) || value < 0) return null
   return value
 }

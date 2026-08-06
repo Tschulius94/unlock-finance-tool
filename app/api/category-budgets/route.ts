@@ -14,13 +14,10 @@ interface BudgetOberCategory {
   id: string
   name: string
   parentId: null
-  // A category's own CategoryBudget row (its "Rahmenbudget") if one is set.
-  ownPlannedAmountEur: number | null
-  // Sum of its Unterkategorien's own planned amounts.
-  childrenPlannedSum: number
-  // What actually counts as "planned" for this Oberkategorie: the Rahmenbudget
-  // if set, otherwise the sum of its Unterkategorien.
-  effectivePlannedAmountEur: number
+  // Sum of its Unterkategorien's planned amounts if it has any, otherwise its
+  // own CategoryBudget row.
+  plannedAmountEur: number | null
+  hasChildren: boolean
   spent: number
   children: BudgetUnterCategory[]
 }
@@ -93,21 +90,20 @@ export async function GET(request: NextRequest) {
       plannedAmountEur: plannedByCategoryId.get(unter.id) ?? null,
       spent: spentByUnterName.get(unter.name) || 0,
     }))
+    const hasChildren = children.length > 0
     const childrenPlannedSum = children.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0)
-    const ownPlannedAmountEur = plannedByCategoryId.get(ober.id) ?? null
     return {
       id: ober.id,
       name: ober.name,
       parentId: null,
-      ownPlannedAmountEur,
-      childrenPlannedSum,
-      effectivePlannedAmountEur: ownPlannedAmountEur ?? childrenPlannedSum,
+      plannedAmountEur: hasChildren ? childrenPlannedSum : plannedByCategoryId.get(ober.id) ?? null,
+      hasChildren,
       spent: spentByOberName.get(ober.name) || 0,
       children,
     }
   })
 
-  const totalPlanned = categories.reduce((sum, c) => sum + c.effectivePlannedAmountEur, 0)
+  const totalPlanned = categories.reduce((sum, c) => sum + (c.plannedAmountEur ?? 0), 0)
   const assignedSpent = categories.reduce((sum, c) => sum + c.spent, 0)
   // Spending whose categoryParent no longer matches any active Oberkategorie
   // (e.g. the category was deleted, or the entry is still categoryPending).
@@ -128,8 +124,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'categoryId und year sind erforderlich' }, { status: 400 })
   }
 
-  // A null amount clears the budget line again – for an Oberkategorie this
-  // drops the Rahmenbudget back to "sum of its Unterkategorien".
+  const childrenCount = await prisma.category.count({ where: { parentId: categoryId, isActive: true } })
+  if (childrenCount > 0) {
+    return NextResponse.json(
+      { error: 'Diese Kategorie hat Unterkategorien, das Budget ergibt sich aus deren Summe.' },
+      { status: 400 }
+    )
+  }
+
+  // A null amount clears the budget line again.
   if (plannedAmountEur === null) {
     await prisma.categoryBudget.deleteMany({ where: { categoryId, year } })
     return NextResponse.json({ success: true, deleted: true })
